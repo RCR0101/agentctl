@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from agentctl import LOG_DIR, SOCKET_PATH, STATE_DIR, launcher, tmux
+from agentctl.adapters.antigravity import AntigravityAdapter
 from agentctl.adapters.base import Adapter, ControlError
 from agentctl.adapters.claude_code import ClaudeCodeAdapter
 from agentctl.adapters.codex import CodexAdapter
@@ -28,7 +29,7 @@ from agentctl.daemon.bus import Bus
 from agentctl.daemon.history import CommandHistory
 from agentctl.daemon.registry import Registry, Store
 from agentctl.daemon.teams import Teams
-from agentctl.models import Session, SessionEvent, short_id
+from agentctl.models import COMMANDS, SOURCES, Session, SessionEvent, agent_title, short_id
 
 log = logging.getLogger("agentctld")
 STARTED = time.time()
@@ -61,7 +62,16 @@ MENU_MARKERS = (
     "Do you trust",  # Claude Code folder trust
     "Press enter to confirm",  # Codex
     "Permission required",  # opencode
+    "↑/↓ Navigate",  # Antigravity (its trust prompt is "Do you trust" too)
 )
+
+ANSI = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()].")
+
+
+def plain(screen: str) -> str:
+    """A captured screen without its colours, which can fall in the middle of a marker."""
+    return ANSI.sub("", screen)
+
 
 # Keys the screen view may press in a session's terminal (tmux key names).
 KEYS = {"Up", "Down", "Left", "Right", "Enter", "Escape", "Tab", "BTab", "Space", "y", "n"}
@@ -76,6 +86,7 @@ class Server:
         codex: CodexAdapter,
         opencode: OpenCodeAdapter,
         store: Store | None = None,
+        antigravity: AntigravityAdapter | None = None,
     ) -> None:
         self.store = store
         self.history = CommandHistory(store)
@@ -121,6 +132,9 @@ class Server:
             "codex": codex,
             "opencode": opencode,
         }
+        self.antigravity = antigravity
+        if antigravity:
+            self.adapters["antigravity"] = antigravity
         self.stopping = asyncio.Event()
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -368,13 +382,12 @@ class Server:
         try:
             sid = reference.id
             if new_chat:
-                agent = {"claude_code": "claude", "codex": "codex", "opencode": "opencode"}
                 launched = await self.agent_request(
                     "agent_launch",
                     {
-                        "agent": agent[reference.source],
+                        "agent": COMMANDS[reference.source],
                         "cwd": reference.cwd,
-                        "name": "Agent: " + (reference.title or reference.cwd.rsplit("/", 1)[-1]),
+                        "name": agent_title(reference.title or reference.cwd.rsplit("/", 1)[-1]),
                         "reference": reference.id,
                         "model": model,
                     },
@@ -399,10 +412,14 @@ class Server:
         """A placeholder can contain setup UI; its idle status alone proves nothing."""
         s = self.reg.resolve(sid)
         captured = await self._dispatch("screen", {"id": sid})
-        text = captured["screen"]
+        text = plain(captured["screen"])
         if any(marker.lower() in text.lower() for marker in MENU_MARKERS):
             raise RpcError("New agent chat needs human setup; the message remains queued")
-        prompt = {"codex": "Ask Codex", "opencode": "Ask anything"}.get(s.source)
+        prompt = {
+            "codex": "Ask Codex",
+            "opencode": "Ask anything",
+            "antigravity": "? for shortcuts",
+        }.get(s.source)
         if not prompt or prompt not in text:
             raise RpcError("Waiting for the new agent chat's input prompt")
 
@@ -424,6 +441,9 @@ class Server:
             r = await asyncio.to_thread(launcher.launch, *args, path, p.get("resume"))
             if p["agent"] == "codex":
                 self.codex.register_pane(r["socket"], r["pane"])
+            elif p["agent"] == "agy":
+                if self.antigravity:
+                    self.antigravity.register_pane(r["socket"], r["pane"])
             elif p["agent"] == "opencode":
                 pid = await tmux.pane_pid(r["socket"], r["pane"])
                 if r["session_id"] and pid:  # a new one is mapped by the plugin's first event
@@ -515,7 +535,11 @@ class Server:
             self.claude.on_statusline(p)
             return None
         if method == "usage":
-            return {"codex": self.codex.limits(), "claude": self.claude.usage()}
+            return {
+                "codex": self.codex.limits(),
+                "claude": self.claude.usage(),
+                "antigravity": self.antigravity.usage() if self.antigravity else None,
+            }
         if method == "rename":
             s = self.reg.resolve(p["id"])
             title = (p.get("title") or "").strip()[:80] or None
@@ -532,6 +556,8 @@ class Server:
                 self.claude.scan_pids()
             elif s.source == "codex":
                 await self.codex.scan_locks()
+            elif s.source == "antigravity" and self.antigravity:
+                await self.antigravity.scan_locks()
             return {"session_id": s.id, "pid": self.adapters[s.source].holder(s.id)}
         if method == "search":
             hits = await asyncio.to_thread(
@@ -628,9 +654,12 @@ class Server:
         raise RpcError(f"unknown method {method!r}")
 
     def transcripts(self, only: list[str] | None = None) -> list[tuple[str, str, Path]]:
-        """(session id, source, transcript file) for Claude and Codex sessions."""
+        """(session id, source, transcript file); opencode has no files."""
         files = [(sid, "claude_code", t.path) for sid, t in self.claude.by_sid.items()]
         files += [(tid, "codex", r.path) for tid, r in self.codex.rollouts.items()]
+        if self.antigravity:
+            convs = self.antigravity.convs.items()
+            files += [(cid, "antigravity", c.path) for cid, c in convs if c.root == cid]
         return [f for f in files if only is None or f[0] in only]
 
     async def refuse_if_menu(self, ad: Adapter, sid: str) -> None:
@@ -639,7 +668,7 @@ class Server:
             sock, pane = await ad.verified(sid)
         except ControlError:
             return  # not in a pane (Codex via app-server): the adapter does its own checks
-        bottom = "\n".join((await screen(sock, pane)).splitlines()[-20:])
+        bottom = "\n".join(plain(await screen(sock, pane)).splitlines()[-20:])
         if any(m in bottom for m in MENU_MARKERS):
             raise RpcError(
                 f"{short_id(sid)} has a menu open (permission or trust prompt); a message "
@@ -667,6 +696,8 @@ class Server:
             }
         if s.id in self.titles:
             d["title"] = self.titles[s.id]
+        elif (s.title or "").startswith("Agent: Agent: "):  # named before agent_title did this
+            d["title"] = agent_title(s.title or "")
         seen = self.seen.get(s.id, self.seen["*"])
         d["seen_at"] = seen.isoformat()
         evs = self.reg.events.get(s.id, ())
@@ -814,11 +845,7 @@ class Server:
         self.reg.upsert(
             Session(
                 id=pid,
-                source="claude_code"
-                if agent == "claude"
-                else "codex"
-                if agent == "codex"
-                else "opencode",
+                source=SOURCES[agent],
                 origin="cli",
                 cwd=cwd,
                 title=f"new {agent} session",
@@ -975,9 +1002,11 @@ async def main(debug: bool = False) -> None:
     claude = ClaudeCodeAdapter(reg, store=store, debug=debug)
     codex = CodexAdapter(reg, debug=debug)
     opencode = OpenCodeAdapter(reg, store=store)
-    for ad in (claude, codex, opencode):
+    antigravity = AntigravityAdapter(reg)
+    adapters: tuple[Adapter, ...] = (claude, codex, opencode, antigravity)
+    for ad in adapters:
         await ad.discover()
-    srv = Server(reg, claude, codex, opencode, store)
+    srv = Server(reg, claude, codex, opencode, store, antigravity)
     server = await asyncio.start_unix_server(srv.handle, path=str(SOCKET_PATH), limit=16 << 20)
     SOCKET_PATH.chmod(0o600)
     loop = asyncio.get_running_loop()
@@ -986,9 +1015,7 @@ async def main(debug: bool = False) -> None:
     log.info(
         "agentctld %d listening on %s, %d sessions", os.getpid(), SOCKET_PATH, len(reg.sessions)
     )
-    watchers = [
-        asyncio.create_task(supervise(ad.source, ad.watch)) for ad in (claude, codex, opencode)
-    ]
+    watchers = [asyncio.create_task(supervise(ad.source, ad.watch)) for ad in adapters]
     watchers.append(asyncio.create_task(supervise("placeholders", srv.sweep_placeholders)))
     watchers.append(asyncio.create_task(supervise("queue", srv.deliver_queued)))
     watchers.append(

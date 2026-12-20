@@ -242,6 +242,18 @@ def test_adopt_never_stops_a_non_terminal_process() -> None:
             cli.check_holder(s, 8950, force=True)
 
 
+@pytest.mark.parametrize("comm", ["claude", "codex", "agy"])
+def test_adopt_may_stop_an_idle_agent_in_a_terminal(
+    comm: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentctl import cli
+
+    monkeypatch.setattr(cli, "_proc", lambda pid: ("ttys001", comm, ""))
+    assert cli.check_holder({"id": "s1", "status": "awaiting_input"}, 7, False) == ("ttys001", comm)
+    with pytest.raises(cli.AdoptError, match="abort that turn"):
+        cli.check_holder({"id": "s1", "status": "working"}, 7, False)
+
+
 def test_titles_persist(tmp_path: Path) -> None:
     store = Store(str(tmp_path / "state.db"))
     store.set_title("s1", "deploy fix")

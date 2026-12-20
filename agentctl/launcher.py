@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from agentctl import HOME, STATE_DIR
+from agentctl.models import AGENT_CHOICES
 
 CONF = STATE_DIR / "tmux.conf"
 
@@ -177,8 +178,14 @@ def launch(
             raise LaunchError("opencode is required but not on PATH (install opencode)")
         sid, args = resume, ["--session", resume] if resume else []
         env.append(f"OPENCODE_CONFIG={opencode_config()}")
+    elif agent == "agy":
+        fallback = HOME / ".local/bin/agy"
+        exe = shutil.which("agy", path=path) or str(fallback)
+        if not os.access(exe, os.X_OK):
+            raise LaunchError("agy is required but not on PATH (install the Antigravity CLI)")
+        sid, args = resume, ["--conversation", resume] if resume else []
     else:
-        raise LaunchError("agent must be claude, codex or opencode")
+        raise LaunchError(f"agent must be {AGENT_CHOICES}")
     label = re.sub(r"[^A-Za-z0-9_-]", "-", f"{agent}-{name or os.path.basename(cwd)}")[:30]
     label = f"{label}-{uuid.uuid4().hex[:4]}"
     out = tmux(

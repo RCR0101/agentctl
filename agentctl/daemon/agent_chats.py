@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from agentctl.daemon.registry import Store
+from agentctl.models import SOURCES
 
 
 def agentctl_args(command: str) -> list[str]:
@@ -31,7 +32,7 @@ def agent_process(pid: int, rows: dict[int, tuple[int, str]], holders: set[int])
         parent, command = rows.get(pid, (0, ""))
         if pid in holders or agentctl_args(command)[:1] == ["mcp"]:
             return True
-        if command and os.path.basename(command.split()[0]) in ("claude", "codex", "opencode"):
+        if command and os.path.basename(command.split()[0]) in SOURCES:
             return True
         pid = parent
     return False

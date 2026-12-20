@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from agentctl.adapters.antigravity import Conversation, parse_step
 from agentctl.adapters.claude_code import Transcript, parse_entry
 from agentctl.adapters.codex import Rollout, parse_rollout
 from agentctl.daemon.fleet import EDIT_TOOLS, edited_files
@@ -31,7 +32,12 @@ def _codex(path: Path, sid: str) -> tuple[FileTail, Callable[[dict[str, Any]], l
     return r, lambda d: parse_rollout(d, r)
 
 
-OPENERS = {"claude_code": _claude, "codex": _codex}
+def _antigravity(path: Path, sid: str) -> tuple[FileTail, Callable[[dict[str, Any]], list[Any]]]:
+    c = Conversation(path=path, cid=sid, root=sid)
+    return c, lambda d: parse_step(d, c)
+
+
+OPENERS = {"claude_code": _claude, "codex": _codex, "antigravity": _antigravity}
 
 
 class Index:
