@@ -128,8 +128,19 @@ TOOLS = [
     ),
     tool(
         "assign_worker",
-        "Propose or delegate work according to this connection's permission.",
-        {"member": STRING, "text": STRING, "request_id": STRING, "model": STRING},
+        "Propose or delegate work according to this connection's permission. With `after`, it is "
+        "held until those earlier assignments finish, and their results are included.",
+        {
+            "member": STRING,
+            "text": STRING,
+            "request_id": STRING,
+            "model": STRING,
+            "after": {"type": "array", "items": STRING, "maxItems": 20},
+            "require_accepted": {
+                "type": "boolean",
+                "description": "Also wait for the human to accept those results.",
+            },
+        },
         ["member", "text", "request_id"],
         assign_worker,
         True,

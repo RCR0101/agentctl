@@ -1,8 +1,9 @@
 # Teams: one coordinator across multiple sessions
 
 Status: first release implemented. See the README's Teams section for the shipped controls
-and setup. The graph uses a coordinator tree with automatic layout; arbitrary placement,
-automatic wake-ups and dependency edges remain future work. This document retains the design
+and setup. The graph uses a coordinator tree with automatic layout; arbitrary placement
+remains future work. Bounded wake-ups (opt-in, batched, capped) and assignment dependencies
+(`after`) are implemented in `agentctl/daemon/teams.py`. This document retains the design
 direction for those later additions.
 
 ## Product intent
