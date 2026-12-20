@@ -1,0 +1,34 @@
+ ! 1   ? 1   ● 1   1 unread              Live
+ Refactor the parser
+ APPROVE cc 0000aaaa api
+──────────────────────────────────────────────
+
+ • one
+ • two
+
+   x = 1                                    ▇
+
+ Done.
+
+▌ ! Bash: rm -rf build
+▌
+▌  1. Yes
+▌
+▌
+▌  2. No
+▌
+ Reply to Refactor the parser · 0000aaaa
+ Enter queues · Shift+Enter newline · Esc
+ saves draft
+▊▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▎
+▊ hello                                      ▎
+▊▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▎
+› continue
+
+› yes, go ahead
+
+› run the tests and fix what fails
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+        cancel                  queue
+▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁

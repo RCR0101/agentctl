@@ -17,7 +17,7 @@ class Review(ModalScreen[None]):
     Review { align: center middle; }
     Review > VerticalScroll { width: 95%; max-width: 110; height: 90%;
         border: round $accent; padding: 1 2; background: $surface; }
-    Review .section { margin-top: 1; color: $text-muted; text-style: bold; }
+    Review .section { margin-top: 1; color: $secondary; text-style: bold; }
     Review Markdown { margin: 0; padding: 0; }
     """
     BINDINGS = [Binding("escape", "dismiss", "close")]
@@ -30,11 +30,11 @@ class Review(ModalScreen[None]):
         r = self.report
         with VerticalScroll():
             yield Static(Text(f"Review · {self.title_text}", style="bold"))
-            yield Static("LATEST OBSERVED REQUEST", classes="section")
+            yield Static("Latest observed request", classes="section")
             yield Static(Text(r.get("request") or "Request outside the recent activity window"))
-            yield Static("AGENT REPLY", classes="section")
+            yield Static("Agent reply", classes="section")
             yield Markdown(r.get("reply") or "No reply recorded for this turn yet.")
-            yield Static("RECORDED TOOL OUTCOMES", classes="section")
+            yield Static("Recorded tool outcomes", classes="section")
             yield Static(
                 Text(
                     f"{r.get('tool_calls', 0)} tool calls · "
@@ -45,10 +45,12 @@ class Review(ModalScreen[None]):
                 label = f"{result['name']} {result['summary']}".splitlines()[0]
                 outcome = " · failed" if result["is_error"] else ""
                 with Collapsible(title=label + outcome, collapsed=True):
-                    yield Static(Text(result["text"], style="red" if result["is_error"] else ""))
-            yield Static("FILES EDITED WITH TOOLS IN THIS TURN", classes="section")
+                    yield Static(
+                        Text().append(result["text"], style="red" if result["is_error"] else "")
+                    )
+            yield Static("Files edited with tools in this turn", classes="section")
             yield Static(Text("\n".join(r.get("files") or []) or "No file edits recorded"))
-            yield Static("SHARED PROJECT CHANGES", classes="section")
+            yield Static("Shared project changes", classes="section")
             yield Static(Text("Current Git changes across all sessions and manual edits.", "dim"))
             yield Static(Text(r.get("project_changes") or "Working tree is clean"))
             if r.get("project_diff_stat"):

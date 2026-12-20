@@ -1,0 +1,34 @@
+ ! 1   ? 1   ● 1   1 unread              Live
+ api ───────────────────────────────────── 2
+! Refactor the parser                cc   2m
+  Bash: rm -rf build
+─────────────────────────────────────────────
+● Upgrade Textual                    cx   3m
+  ▸ Bash pytest -q
+ web ───────────────────────────────────── 2
+? Fix the flaky login test    3 new  oc  12m
+  ◆ All tests pass; the API is unchanged.
+─────────────────────────────────────────────
+○ A title that is much t…  1 queued  ag   2h
+ 1 ended · e shows
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   + new     review 1   unread 1      more
+▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁

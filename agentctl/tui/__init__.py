@@ -18,12 +18,12 @@ import os
 import shutil
 import subprocess
 import time
-from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from rich.segment import Segment
 from rich.style import Style
 from rich.table import Table
 from rich.text import Text
@@ -31,17 +31,19 @@ from textual import events, on, work
 from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
+from textual.geometry import Size
 from textual.notifications import SeverityLevel
 from textual.screen import ModalScreen, Screen
+from textual.strip import Strip
 from textual.suggester import Suggester
-from textual.theme import BUILTIN_THEMES
+from textual.widget import Widget
 from textual.widgets import (
     Button,
     Checkbox,
     Collapsible,
     DirectoryTree,
     Footer,
-    Header,
     Input,
     Markdown,
     OptionList,
@@ -51,7 +53,6 @@ from textual.widgets import (
     TextArea,
 )
 from textual.widgets.button import ButtonVariant
-from textual.widgets.collapsible import CollapsibleTitle
 from textual.widgets.directory_tree import DirEntry
 from textual.widgets.option_list import Option
 from textual.widgets.tree import TreeNode
@@ -71,17 +72,19 @@ from agentctl.cli import (
 from agentctl.messages import message_key
 from agentctl.models import short_id
 from agentctl.tui.composer import ControlResult, Prompt
-from agentctl.tui.presentation import card_text, group_heading, row_text
+from agentctl.tui.diff import Diff, coloured
+from agentctl.tui.presentation import GROUP_STYLE, group_heading, project_heading, row_text
 from agentctl.tui.review import Review
+from agentctl.tui.theme import AGENTCTL, STATUS_COLOURS, THEMES
 
 THEME_FILE = STATE_DIR / "theme"  # the last theme picked with T or --theme
-DEFAULT_THEME = "textual-dark"
+DEFAULT_THEME = AGENTCTL.name
 
 
 def saved_theme() -> str:
     with contextlib.suppress(OSError):
         name = THEME_FILE.read_text().strip()
-        if name in BUILTIN_THEMES:
+        if name in THEMES:
             return name
     return DEFAULT_THEME
 
@@ -98,6 +101,7 @@ CACHE_WARN = 120  # seconds of prompt cache left when a waiting Claude session g
 ARRIVAL_GRACE = 30  # seconds a sent message may stay out of a free agent's transcript
 STALL = 10  # seconds without a finished poll before the watchdog restarts polling
 RPC_TIMEOUT = 30
+PASSING = 0.1  # seconds: moving through the list faster than this loads only where you stop
 
 
 def quick_replies() -> list[str]:
@@ -235,13 +239,70 @@ class Sessions(OptionList):
         if index is not None and not self.get_option_at_index(index).disabled:
             self.highlighted = index
 
+    def on_resize(self) -> None:
+        if isinstance(self.app, Watch) and self.app.rows:
+            self.app.rebuild()  # rows are laid out to the list's width
+
+    def render_line(self, y: int) -> Strip:
+        """ANSI themes can't tint the selected row, and its own colours (yellow, dim) can't be
+        read on a solid one: there, the row is one plain colour."""
+        strip = super().render_line(y)
+        line = self.scroll_offset.y + y
+        if not self.app.native_ansi_color or line >= len(self._lines):
+            return strip
+        if self.highlighted is None or self._lines[line][0] != self.highlighted:
+            return strip
+        if not strip.text.strip("─ "):  # the rule under a card counts as one of its lines
+            return strip
+        dark = self.app.current_theme.dark
+        ink, paper = ("black", "white") if dark else ("white", "black")
+        plain = Style(color=ink, bgcolor=paper, dim=False)
+        return Strip(
+            [Segment(text, (style or Style()) + plain) for text, style, _ in strip],
+            strip.cell_length,
+        )
+
 
 class ToolGroup(Collapsible):
     """A folded run of tool calls. Tap to open; kept out of Tab, so Tab moves between the
-    panes (list, files, transcript) and doesn't stop on every `▸ Bash` line."""
+    panes (list, files, transcript) and doesn't stop on every `▸ Bash` line. Its lines are
+    built when it's first opened: most never are, and they were most of a transcript's cost."""
 
-    def on_mount(self) -> None:
-        self.query_one(CollapsibleTitle).can_focus = False
+    def __init__(self) -> None:
+        self.body = Vertical()
+        super().__init__(self.body, collapsed=True, collapsed_symbol="▸", expanded_symbol="▾")
+        self._title.can_focus = False  # not on mount: a burst can drop a group before that
+        self.evs: list[dict[str, Any]] = []
+        self.built = 0
+        self.tools = 0
+        self.group_ts, self.latest, self.failed = "", "", 0
+
+    def add(self, ev: dict[str, Any]) -> None:
+        kind, p = ev["kind"], ev["payload"]
+        self.evs.append(ev)
+        if kind == "tool_call":  # the folded line follows the newest call, so it visibly moves
+            self.tools += 1
+            self.latest = f"{p['name']} {first_line(p['summary'])}"
+            self.group_ts = fmt_ts(ev["ts"])
+        self.failed += bool(kind == "tool_result" and p.get("is_error"))
+        self.title = self.summary()  # type: ignore[assignment]
+        if not self.collapsed:
+            self.build()
+
+    @on(Collapsible.Expanded)
+    def build(self) -> None:
+        new, self.built = self.evs[self.built :], len(self.evs)
+        self.body.mount_all(Static(render(ev, narrow=True)) for ev in new)
+
+    def summary(self) -> Text:
+        t = Text(f"{self.group_ts} ", style="dim")
+        name, _, rest = self.latest.partition(" ")
+        if self.tools > 1:
+            t.append(f"{self.tools} tools · last ", style="yellow")
+        t.append(f"{name} ", style="yellow").append(rest[:120], style="dim")
+        if self.failed:
+            t.append(f" · {self.failed} failed", style="red")
+        return t
 
 
 class Files(DirectoryTree):
@@ -272,39 +333,6 @@ class Files(DirectoryTree):
         elif path in self.edited_dirs:
             label.append(" ●", style="dim yellow")
         return label
-
-
-class Diff(ModalScreen[None]):
-    """A file's changes since the last commit."""
-
-    DEFAULT_CSS = """
-    Diff { align: center middle; }
-    Diff > VerticalScroll { width: 95%; height: 90%; border: round $accent; padding: 0 1;
-                            background: $surface; }
-    """
-    BINDINGS = nocase([Binding("escape,q", "dismiss", "close")])
-
-    def __init__(self, path: str, diff: str) -> None:
-        super().__init__()
-        self.path, self.diff = path, diff
-
-    def compose(self) -> ComposeResult:
-        body = Text()
-        for line in self.diff.splitlines():
-            if line.startswith(("diff ", "index ", "--- ", "+++ ", "new file")):
-                style = "bold dim"
-            elif line.startswith("@@"):
-                style = "cyan"
-            elif line.startswith("+"):
-                style = "green"
-            elif line.startswith("-"):
-                style = "red"
-            else:
-                style = ""
-            body.append(line + "\n", style=style)
-        with VerticalScroll():
-            yield Static(Text(tilde(self.path), style="bold"))
-            yield Static(body)
 
 
 class Search(ModalScreen[str | None]):
@@ -344,7 +372,7 @@ class Search(ModalScreen[str | None]):
         try:
             self.hits = await self.rpc("search", q=q)
         except Exception as e:
-            status.update(Text(str(e), style="red"))
+            status.update(Text().append(str(e), style="red"))
             return
         opts = []
         for i, h in enumerate(self.hits):
@@ -370,39 +398,86 @@ class Search(ModalScreen[str | None]):
 
 class Transcript(VerticalScroll):
     """A session's events as widgets. Consecutive tool calls and results fold into one
-    Collapsible ("▸ 12:01 6 tools · last bash pytest"); click or Enter on it to expand."""
+    Collapsible ("▸ 12:01 6 tools · last bash pytest"); click or Enter on it to expand.
+
+    Only the newest messages become widgets; scrolling up to the top brings in older ones, and
+    a live transcript drops its oldest again while you're at the bottom. Opening a session
+    then costs the same however long it is."""
 
     DEFAULT_CSS = """
     Transcript { padding: 0 1; }
     Transcript Markdown { margin: 0; padding: 0; }
+    Transcript MarkdownHeader { margin: 0 0 1 0; content-align: left middle;
+                                color: $secondary; text-style: bold; }
+    Transcript MarkdownFence { margin: 0 0 1 0; background: $surface; }
+    Transcript MarkdownFence > Label { padding: 0 2; }
+    Transcript .user { margin: 1 0; padding: 0 1; border-left: outer $secondary;
+                       background: $surface; }
+    Transcript .reply { margin-top: 1; }
     Transcript Collapsible { border: none; padding: 0; margin: 0; background: transparent; }
+    Transcript Collapsible:ansi { border: none; background: transparent; }
     Transcript CollapsibleTitle { padding: 0; }
     Transcript Collapsible Contents { padding: 0 0 0 2; }
     """
+    CHUNK = 12  # messages shown at first, and added each time you reach the top
+    MAX_WIDGETS = 120  # entries a live transcript grows to before its oldest are dropped
 
     def __init__(self, **kw: Any) -> None:
         super().__init__(**kw)
-        self.narrow = False
         self.markdown = True
-        self.group: Collapsible | None = None
-        self.body = Vertical()
-        self.tools: Counter[str] = Counter()
-        self.group_ts, self.latest, self.failed = "", "", 0
+        # ponytail: every event since the session was opened; cap it if months-long views matter
+        self.evs: list[dict[str, Any]] = []
+        self.start = 0  # evs before this have no widgets yet
+        self.at: dict[Widget, int] = {}  # entry -> the index of its (first) event
+        self.loading = False
+        self.laid_out = asyncio.Event()  # the contents' size changed
+        self.keep: tuple[Widget, int] | None = None  # scrolled up: an entry to hold still, its y
+        self.group: ToolGroup | None = None
         self.last_reply = ""  # for `c`
         self.seen_at: str | None = None
-        self.any = False
+        self.new_at, self.new_since = -1, ""  # the event the "new since" line goes above, when
         self.calls: dict[str, tuple[str, str]] = {}  # tool calls without a result: id -> label, ts
         self.last_ts = ""
 
-    async def reset(self, narrow: bool, markdown: bool, seen_at: str | None = None) -> None:
+    async def show(
+        self,
+        evs: list[dict[str, Any]],
+        markdown: bool,
+        seen_at: str | None = None,
+    ) -> None:
+        """Replace the contents, in one repaint: the old ones stay until the new are ready."""
+        self.workers.cancel_group(self, "older")
+        with self.app.batch_update():
+            # Shielded: moving on to another session cancels this, and cancelling a removal
+            # halfway cancels the entries' own tasks, which then breaks the next one too
+            await asyncio.shield(asyncio.ensure_future(self._clear()))
+            self.markdown = markdown
+            self.loading, self.keep = False, None
+            self.last_reply, self.seen_at, self.new_at = "", seen_at, -1
+            self.calls, self.last_ts, self.at = {}, "", {}
+            self.evs = []
+            for ev in evs:
+                self.track(ev)
+            self.start = self.boundary(len(evs))
+            widgets, self.group = self.build(self.start, len(evs))
+            await self.mount_all(widgets)
+            self.anchor()  # stay at the newest entry until the user scrolls up
+            # so that the next layout reports its size even if it's the last session's
+            self.set_reactive(Widget.virtual_size, Size(0, 0))
+
+    async def _clear(self) -> None:
         await self.remove_children()
-        self.narrow, self.markdown, self.group = narrow, markdown, None
-        self.last_reply = ""
-        self.seen_at, self.any = seen_at, False
-        self.calls, self.last_ts = {}, ""
-        self.anchor()  # stay at the newest entry until the user scrolls up
 
     def add(self, ev: dict[str, Any]) -> None:
+        i = len(self.evs)
+        self.track(ev)
+        new, self.group = self.entry(i, self.group)
+        if new:
+            self.mount_all(new)
+            self.prune()
+
+    def track(self, ev: dict[str, Any]) -> None:
+        """What the rest of the dashboard asks about, whether or not the event is on screen."""
         kind, p = ev["kind"], ev["payload"]
         self.last_ts = ev["ts"]
         if kind == "tool_call":
@@ -411,54 +486,121 @@ class Transcript(VerticalScroll):
             self.calls.pop(p.get("tool_use_id") or "", None)
         elif kind == "message":
             self.calls.clear()
-        if self.seen_at and ev["ts"] > self.seen_at and kind != "status_change":
-            if self.any:  # mark where "new since you last looked" starts
-                when = fmt_ts(self.seen_at, True)
-                self.mount(Static(Text(f"── new since {when} ──", style="bold cyan")))
-                self.group = None
-            self.seen_at = None
-        self.any = True
-        if kind in TOOL_KINDS and (self.group or kind != "status_change"):
-            if self.group is None:
-                self.body = Vertical()
-                self.group = ToolGroup(
-                    self.body, collapsed=True, collapsed_symbol="▸", expanded_symbol="▾"
-                )
-                self.tools.clear()
-                self.failed = 0
-                self.mount(self.group)
-            if kind == "tool_call":  # the folded line follows the newest call, so it visibly moves
-                self.tools[p["name"]] += 1
-                self.latest = f"{p['name']} {(p['summary'].splitlines() or [''])[0]}"
-                self.group_ts = fmt_ts(ev["ts"], self.narrow)
-            self.failed += bool(kind == "tool_result" and p.get("is_error"))
-            line = Static(render(ev, narrow=True))
-            if self.body.is_mounted:
-                self.body.mount(line)
-            else:  # backlog arrives faster than mounting
-                self.body.compose_add_child(line)
-            self.group.title = self.group_title()  # type: ignore[assignment]
-        else:
-            self.group = None
-            if kind == "message" and p["role"] == "assistant":
+            if p["role"] == "assistant":
                 self.last_reply = p["text"]
-            if kind == "message" and p["role"] == "assistant" and self.markdown:
-                head = Text(f"{fmt_ts(ev['ts'], self.narrow)} ", style="dim")
-                self.mount(Static(head.append("◆", style="bold green")))
-                self.mount(Markdown(p["text"]))
-            else:
-                self.mount(Static(render(ev, narrow=self.narrow, markdown=False)))
+        if self.seen_at and ev["ts"] > self.seen_at and kind != "status_change":
+            if self.evs:  # mark where "new since you last looked" starts
+                self.new_at, self.new_since = len(self.evs), fmt_ts(self.seen_at)
+            self.seen_at = None
+        self.evs.append(ev)
 
-    def group_title(self) -> Text:
-        n = sum(self.tools.values())
-        t = Text(f"{self.group_ts} ", style="dim")
-        name, _, rest = self.latest.partition(" ")
-        if n > 1:
-            t.append(f"{n} tools · last ", style="yellow")
-        t.append(f"{name} ", style="yellow").append(rest[:120], style="dim")
-        if self.failed:
-            t.append(f" · {self.failed} failed", style="red")
-        return t
+    def boundary(self, end: int) -> int:
+        """Where the CHUNK messages before `end` start: never inside a run of tools."""
+        left = self.CHUNK
+        for i in range(end - 1, -1, -1):
+            if self.evs[i]["kind"] not in TOOL_KINDS:
+                left -= 1
+                if not left:
+                    return i
+        return 0
+
+    def build(self, start: int, end: int) -> tuple[list[Widget], ToolGroup | None]:
+        out: list[Widget] = []
+        group: ToolGroup | None = None
+        for i in range(start, end):
+            new, group = self.entry(i, group)
+            out += new
+        return out, group
+
+    def entry(self, i: int, group: ToolGroup | None) -> tuple[list[Widget], ToolGroup | None]:
+        """The new widgets for one event, and the tool group the next one may join."""
+        ev = self.evs[i]
+        kind, p = ev["kind"], ev["payload"]
+        out: list[Widget] = []
+        if i == self.new_at:
+            out.append(
+                Static(Text().append(f"── new since {self.new_since} ──", style="bold cyan"))
+            )
+            group = None
+        if kind in TOOL_KINDS and (group or kind != "status_change"):
+            if group is None:
+                group = ToolGroup()
+                out.append(group)
+            group.add(ev)
+        else:
+            group = None
+            if kind == "message" and p["role"] == "assistant" and self.markdown:
+                head = Text().append("◆ ", style="bold green")
+                head.append(fmt_ts(ev["ts"]), style="dim")
+                out += [Static(head, classes="reply"), Markdown(p["text"])]
+            else:
+                mine = kind == "message" and p["role"] == "user"
+                line = render(ev, narrow=True, markdown=False)
+                out.append(Static(line, classes="user" if mine else None))
+        self.at.update(dict.fromkeys(out, i))
+        return out, group
+
+    def prune(self) -> None:
+        if len(self.at) <= self.MAX_WIDGETS or self.loading or not self.at_end:
+            return
+        start = self.boundary(len(self.evs))
+        if start > self.start:
+            old = [w for w, i in self.at.items() if i < start]
+            self.start = start
+            for w in old:
+                del self.at[w]
+            self.remove_children(old)
+
+    @property
+    def at_end(self) -> bool:
+        """Not is_vertical_scroll_end: that's also true while a layout is pending."""
+        return self.scroll_offset.y >= self.max_scroll_y
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        if self.keep and not self.loading and self.at_end:
+            self.keep = None  # back at the newest: the anchor holds it there
+        if new_value < old_value and new_value <= 3:
+            self.older()
+
+    def watch_virtual_size(self) -> None:
+        """A layout landed. Older entries push what you were reading down: follow it, in the
+        same repaint. On a tall screen with short messages, get more without being asked."""
+        self.laid_out.set()
+        if self.keep and (region := self.keep[0].virtual_region).height:
+            if moved := region.y - self.keep[1]:
+                self.keep = self.keep[0], region.y
+                self.scroll_to(y=self.scroll_y + moved, animate=False, immediate=True, force=True)
+        self.call_later(self.fill)
+
+    def fill(self) -> None:
+        if self.container_size.height and self.virtual_size.height and self.max_scroll_y <= 3:
+            self.older()
+
+    def older(self) -> None:
+        if self.start and not self.loading:
+            self.loading = True
+            self.load_older()
+
+    @work(group="older")
+    async def load_older(self) -> None:
+        end, self.start = self.start, self.boundary(self.start)
+        height = self.virtual_size.height
+        if not self.at_end:  # at the end, the anchor holds it there
+            top = self.children[0]
+            self.keep = top, top.virtual_region.y
+            # Stop there: Textual skips the new size of a widget that's also scrolling
+            self.scroll_to(y=self.scroll_y, animate=False, immediate=True, force=True)
+        with self.app.batch_update():
+            await self.mount_all(self.build(self.start, end)[0], before=0)
+        self.refresh(layout=True)
+        with contextlib.suppress(TimeoutError):  # no layout comes if it was hidden meanwhile
+            async with asyncio.timeout(1):
+                while self.virtual_size.height <= height:
+                    self.laid_out.clear()
+                    await self.laid_out.wait()
+        self.loading = False
+        self.call_later(self.fill)
 
 
 def first_line(s: str) -> str:
@@ -470,11 +612,15 @@ def since(iso: str) -> str:
     return f"{secs // 60}m {secs % 60:02d}s" if secs >= 60 else f"{max(secs, 0)}s"
 
 
-def fmt_ts(iso: str, narrow: bool) -> str:
-    return datetime.fromisoformat(iso).astimezone().strftime("%H:%M" if narrow else "%H:%M:%S")
+def fmt_ts(iso: str) -> str:
+    return datetime.fromisoformat(iso).astimezone().strftime("%H:%M")
 
 
 HELP = [
+    ("marks", [
+        ("!  ?  ●", "needs approval, waiting for you, working (bold title: unread or working)"),
+        ("○  ·", "idle, ended"),
+    ]),
     ("list", [
         ("enter", "desktop: fullscreen agent terminal; phone: fullscreen transcript"),
         ("space", "fullscreen transcript; Esc returns to the dashboard"),
@@ -502,12 +648,14 @@ HELP = [
         ("x  z", "remove from the list (nothing is deleted) / bring it back"),
         ("m", "replies as raw text / Markdown"),
         ("enter", "on a file: its diff (● marks what this session edited)"),
+        ("home", "older messages: they load as you reach the top"),
         ("esc", "back"),
     ]),
     ("anywhere", [
         ("b", "bell + Mac notification: approvals, long turns done, caches expiring"),
         ("t", "theme (ansi-dark / ansi-light use your terminal's own colors)"),
         ("ctrl-r", "reload everything (it also reconnects by itself)"),
+        ("ctrl+g", "teams: a coordinator and its workers"),
         ("ctrl+p", "search all available commands"),
         ("ctrl-] w", "this dashboard, from inside any agent"),
     ]),
@@ -891,12 +1039,30 @@ class Watch(App[None]):
     CSS = """
     CommandPalette SearchIcon { display: none; }
     #main { height: 1fr; }
-    #overview { height: auto; padding: 0 1; background: $panel; }
-    #connection { height: 1; padding: 0 1; color: $text-muted; }
+    #topbar { height: 1; background: $panel; }
+    #brand { width: auto; padding: 0 1; text-style: bold; color: $accent; }
+    #overview { width: 1fr; padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    #state { width: auto; padding: 0 1; color: $text-muted; }
+    #connection { width: auto; max-width: 60%; padding: 0 1; color: $success; text-wrap: nowrap;
+                  text-overflow: ellipsis; }
+    .narrow #brand, .narrow #state { display: none; }
+    .narrow #connection { padding: 0 1 0 0; }
+    #list, #log, #files { scrollbar-size-vertical: 1; scrollbar-background: $surface;
+                          scrollbar-color: $panel; scrollbar-color-hover: $accent; }
+    #list > .option-list--option-highlighted { background: $panel; color: $foreground;
+                                               text-style: none; }
+    #list:focus > .option-list--option-highlighted { background: $primary 30%; }
+    /* ANSI themes use the terminal's 16 colours, which can't be blended: a tint turns solid */
+    #list:ansi > .option-list--option-highlighted {
+        background: $block-cursor-background; color: $block-cursor-foreground; }
+    #list:ansi > .option-list--separator { color: ansi_bright_black; }
+    #list:ansi, #log:ansi, #files:ansi {
+        scrollbar-color: ansi_bright_black; }
     #connection.degraded { color: $warning; }
-    #left { width: 35%; min-width: 32; border-right: solid $panel; }
-    #list { border: none; padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }
-    #list { height: 1fr; max-height: 100%; }
+    #left { width: 35%; min-width: 32; border-right: solid $panel; background: $surface; }
+    #list { border: none; padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis;
+            scrollbar-gutter: stable; }
+    #list { height: 1fr; max-height: 100%; background: $surface; }
     #empty { display: none; height: auto; padding: 1; color: $text-muted; }
     #empty.show { display: block; }
     .show-files #list { height: 50%; }
@@ -911,7 +1077,9 @@ class Watch(App[None]):
     #detail { width: 1fr; }
     .detail-view #left { display: none; }
     .detail-view #detail { display: block; }
-    #header { height: auto; }
+    #header { height: auto; padding: 0 1; border-bottom: solid $panel; }
+    #log { scrollbar-background: $background; }
+    #header:ansi { border-bottom: solid ansi_bright_black; }
     #log { height: 1fr; }
     #prompt { display: none; height: auto; max-height: 8; }
     #prompt.show { display: block; }
@@ -928,11 +1096,18 @@ class Watch(App[None]):
                      text-wrap: nowrap; text-overflow: ellipsis; }
     #actions { height: auto; display: none; }
     #actions.show { display: block; }
-    #actions Button { width: 1fr; height: 1; min-width: 0; border: none; margin: 0 0 0 0; }
+    #actions { border-left: outer $warning; background: $warning 8%; }
+    #actions:ansi { background: ansi_default; }
+    #actions Button { background: transparent; }
+    #actions Button.-success { color: $success; }
+    #actions Button.-error { color: $error; }
+    #actions Button { width: 1fr; height: 1; min-width: 0; border: none; padding: 0 1;
+                      text-align: left; content-align: left middle; }
     #actions Static { max-height: 3; padding: 0 1; }
     #tapbar { display: none; height: 3; }
     .composing #tapbar { display: block; }
     #tapbar Button { width: 1fr; min-width: 0; height: 3; margin: 0; }
+    #tapbar.slim, #tapbar.slim Button { height: 1; border: none; }
     #files { display: none; }
     .show-files #files-title, .show-files #files.has-root { display: block; }
     .narrow #left { width: 1fr; min-width: 0; border: none; }
@@ -962,7 +1137,7 @@ class Watch(App[None]):
             Binding("j", "down", "down", show=False),
             Binding("k", "up", "up", show=False),
             Binding("enter", "open", "open"),
-            Binding("space", "log", "fullscreen"),
+            Binding("space", "log", "read"),
             Binding("ctrl+t", "attach", "terminal", show=False),
             Binding("g", "review", "review", show=False),
             Binding("w", "results", "review turn", show=False),
@@ -976,14 +1151,14 @@ class Watch(App[None]):
             Binding("o", "adopt", "adopt"),
             Binding("n", "new", "new"),
             Binding("/", "filter", "find"),
-            Binding("x", "hide", "hide"),
+            Binding("x", "hide", "hide", show=False),
             Binding("ctrl+x", "close", "quit and hide", show=False),
             Binding("z", "undo_remove", "undo", show=False),
             Binding("e", "toggle_ended", "ended", show=False),
             Binding("b", "toggle_notify", "bell", show=False),
             Binding("c", "copy", "copy", show=False),
             Binding("l", "later", "later", show=False),
-            Binding("u", "digest", "unread"),
+            Binding("u", "digest", "unread", show=False),
             Binding("p", "toggle_projects", "projects", show=False),
             Binding("r", "rename", "rename", show=False),
             Binding("question_mark", "help", "keys"),
@@ -992,7 +1167,8 @@ class Watch(App[None]):
             Binding("h", "history", "history", show=False),
             Binding("t", "change_theme", "theme", show=False),
             Binding("f", "search", "search", show=False),
-            Binding("g", "teams", "teams", show=False),
+            # g alone goes to an approval while one waits
+            Binding("ctrl+g,g", "teams", "teams", show=False),
             Binding("q", "quit", "quit"),
             Binding("ctrl+q", "quit_app", show=False, priority=True),
             *[Binding(str(n), f"choose({n})", show=False) for n in range(1, 5)],
@@ -1009,6 +1185,8 @@ class Watch(App[None]):
         start_teams: bool = False,
     ) -> None:
         super().__init__()
+        self.register_theme(AGENTCTL)
+        self.ansi_theme_dark = STATUS_COLOURS
         self.saved_theme = saved_theme()
         self.theme = theme or self.saved_theme
         self.agents = agents  # installed agents, found on first `n`
@@ -1045,7 +1223,8 @@ class Watch(App[None]):
         self.markdown = True  # render replies as Markdown; `m` shows the raw text
         self.actions_shown: tuple[Any, ...] | None = None  # tool, options and control availability
         self.queued_shown: Any | None = None
-        self.header_shown: tuple[str, bool, str] | None = None
+        self.header_shown: list[Any] | None = None  # the lines of the header on screen
+        self.switched_at = 0.0  # when the selection last moved
         self.working_since: dict[str, float] = {}  # when each running turn was first seen
         self.cache_warned: set[tuple[str, str]] = set()  # (session, cache expiry) warned about
         self.opened: str | None = None  # opened from search: listed even if old and ended
@@ -1056,9 +1235,11 @@ class Watch(App[None]):
         self.tapbar_shown: list[tuple[str, str]] = []
 
     def compose(self) -> ComposeResult:
-        yield Header(icon="◆")
-        yield Static(id="overview")
-        yield Static(id="connection")
+        with Horizontal(id="topbar"):
+            yield Static("◆ agentctl", id="brand")
+            yield Static(id="overview")
+            yield Static(id="state")
+            yield Static(id="connection")
         with Horizontal(id="main"):
             with Vertical(id="left"):
                 yield Static(id="empty")
@@ -1132,7 +1313,6 @@ class Watch(App[None]):
             dashboard.set_class(self.narrow, "narrow")
             self.shape = []  # cards vs one-line rows
             self.rebuild()
-            self.restream()  # timestamp format
 
     def current(self) -> dict[str, Any] | None:
         return next((r for r in self.rows if r["id"] == self.selected), None)
@@ -1210,7 +1390,12 @@ class Watch(App[None]):
             f"filter: {self.filter}" if self.filter else "",
             "bell on" if self.notify_on else "",
         ]
-        self.sub_title = " · ".join(b for b in [extra, *bits] if b)
+        sub_title = " · ".join(b for b in [extra, *bits] if b)
+        if sub_title == self.sub_title:  # called on every poll; an update lays out everything
+            return
+        self.sub_title = sub_title
+        with contextlib.suppress(NoMatches):  # not composed yet
+            self.screen_stack[0].query_one("#state", Static).update(Text(self.sub_title))
 
     def update_connection(self) -> None:
         elapsed = time.monotonic() - self.last_success if self.last_success is not None else None
@@ -1219,7 +1404,8 @@ class Watch(App[None]):
             age_text = f" · last update {int(elapsed)}s ago" if elapsed is not None else ""
             text = f"Reconnecting{age_text} · {self.connection_error or 'waiting for daemon'}"
         else:
-            text = "Live · " + (self.stream_state or "select a session to read its transcript")
+            busy = self.stream_state if self.stream_state != "Transcript connected" else ""
+            text = "Live" + (f" · {busy}" if busy else "")
         degraded = degraded or "reconnecting" in self.stream_state.lower()
         if (text, degraded) == self.connection_shown:
             return
@@ -1234,10 +1420,14 @@ class Watch(App[None]):
         try:
             rows = await self.rpc("ls")
         except Exception as e:  # daemon restarting etc.: keep the last view
+            if self._exit:
+                return
             self.update_subtitle(f"daemon: {e}")
             self.connection_error = str(e)
             self.update_connection()
             self.polled_at = time.monotonic()
+            return
+        if self._exit:  # quit while waiting for the daemon: there's no screen to update
             return
         self.last_success = time.monotonic()
         self.connection_error = ""
@@ -1384,16 +1574,23 @@ class Watch(App[None]):
         rows = self.filtered()
         overview = Text()
         counts = [
-            (sum(r["status"] == "awaiting_approval" for r in self.rows), "approval", "yellow"),
-            (sum(bool(r.get("unread")) for r in self.rows), "unread", "cyan"),
-            (sum(r["status"] == "working" for r in self.rows), "working", "green"),
-            (sum(bool(r.get("conflicts")) for r in self.rows), "overlap", "yellow"),
+            (status, sum(r["status"] == status for r in self.rows), label, style)
+            for status, label, style in (
+                ("awaiting_approval", "approval", "bold yellow"),
+                ("awaiting_input", "waiting", "cyan"),
+                ("working", "working", "green"),
+            )
+        ] + [
+            ("", sum(bool(r.get("unread")) for r in self.rows), "unread", "bold"),
+            ("", sum(bool(r.get("conflicts")) for r in self.rows), "overlap", "yellow"),
         ]
-        for count, label, style in counts:
+        for status, count, label, style in counts:
             if count:
-                if overview.plain:
-                    overview.append(" · ", style="dim")
-                overview.append(f"{count} {label}", style=style)
+                mark = f"{GROUP_STYLE[status][0]} " if status else ""
+                overview.append("   " if overview.plain else "")
+                # a phone has room for the marks, which its cards repeat
+                words = "" if mark and self.narrow else f" {label}"
+                overview.append(f"{mark}{count}{words}", style=style)
         overview = overview or Text("All caught up", style="dim")
         if overview.plain != self.overview_shown:
             self.overview_shown = overview.plain
@@ -1420,7 +1617,7 @@ class Watch(App[None]):
                 r.get("project"), r["source"], r.get("origin"),
             )
             for r in rows
-        ] + [(self.show_ended, self.by_project)]  # fmt: skip
+        ] + [(self.show_ended, self.by_project, self.card_width())]  # fmt: skip
         if shape != self.shape:
             self.shape = shape
             ol = self.query_one("#list", OptionList)
@@ -1435,7 +1632,8 @@ class Watch(App[None]):
                 opts.append(Option(head, disabled=True))
                 if not folded:
                     opts += self.cards(group) if self.narrow else [
-                        Option(row_text(r), id=r["id"]) for r in group
+                        Option(row_text(r, self.card_width(), project=True), id=r["id"])
+                        for r in group
                     ]  # fmt: skip
             ids = [o.id for o in opts if o]
             if ids == [o.id for o in ol.options]:  # same rows in place: new text, no relayout
@@ -1461,11 +1659,7 @@ class Watch(App[None]):
                     self.clear_detail()
                     self.show_files(None)
         row = next((r for r in rows if r["id"] == self.selected), None)
-        # Each update relayouts the whole screen, transcript included: only on a change
-        header = (str(row), self.narrow, cache_text(row).plain) if row else None
-        if row and header != self.header_shown:
-            self.header_shown = header
-            self.query_one("#header", Static).update(session_header(row, compact=self.narrow))
+        self.update_header(row)
         self.update_actions(row)
         self.update_queued(row)
         self.update_composer()
@@ -1475,6 +1669,15 @@ class Watch(App[None]):
         if keys != self.keys_shown:
             self.keys_shown = keys
             self.refresh_bindings()
+
+    def update_header(self, row: dict[str, Any] | None) -> None:
+        """Each update relayouts the whole screen, transcript included: only on a change."""
+        if not row:
+            return
+        header = session_header(row, compact=self.narrow)
+        if header.renderables != self.header_shown:
+            self.header_shown = header.renderables
+            self.query_one("#header", Static).update(header)
 
     @work(exclusive=True, group="files")
     async def show_files(self, r: dict[str, Any] | None) -> None:
@@ -1494,46 +1697,42 @@ class Watch(App[None]):
             tree.path = root
 
     def card_width(self) -> int:
-        return (
-            self.query_one("#list", OptionList).scrollable_content_region.width or self.size.width
-        )
+        width = self.query_one("#list", OptionList).scrollable_content_region.width
+        # a phone's list has no padding: keep the ages off its scrollbar
+        return (width or self.size.width) - self.narrow
 
     def cards(self, group: list[dict[str, Any]], folder: bool = True) -> list[Option | None]:
         """Phone cards, a rule between each (None: OptionList's divider)."""
         out: list[Option | None] = []
         for r in group:
-            out += [Option(card_text(r, self.card_width(), folder), id=r["id"]), None]
+            out += [Option(row_text(r, self.card_width(), folder, said=2), id=r["id"]), None]
         return out[:-1]
 
     def project_options(self, rows: list[dict[str, Any]]) -> list[Option | None]:
         """The list grouped by project (git repo, else folder): projects with sessions that
         need you first; inside each, the daemon's order (needs-you first, then recent)."""
+        ended = 0
         if not self.show_ended and not self.filter:
+            ended = sum(r["status"] == "ended" for r in rows)
             rows = [r for r in rows if r["status"] != "ended"]
         projects: dict[str, list[dict[str, Any]]] = {}
         for r in rows:
             projects.setdefault(
                 r.get("project_path") or r.get("project") or short_cwd(r["cwd"]), []
             ).append(r)
+        names = [g[0].get("project") or short_cwd(g[0]["cwd"]) for g in projects.values()]
         opts: list[Option | None] = []
-        for _, group in projects.items():  # rows are sorted, so is this
-            name = project_display(group[0])
-            head = Text(f" {name} ({len(group)}) ", style="bold")
-            for status in ("awaiting_approval", "awaiting_input", "working"):
-                n = sum(r["status"] == status for r in group)
-                if n:
-                    head.append(f"{n} ").append_text(status_text(status)).append(" ")
+        for name, group in zip(names, projects.values(), strict=True):  # sorted, as rows are
+            if names.count(name) > 1:  # two repos with the same folder name
+                name = project_display(group[0])
+            head = project_heading(name, len(group), self.card_width())
             opts.append(Option(head, disabled=True))
             opts += self.cards(group, folder=False) if self.narrow else [
-                Option(row_text(r, status=True), id=r["id"]) for r in group
+                Option(row_text(r, self.card_width()), id=r["id"]) for r in group
             ]  # fmt: skip
-        if not self.show_ended and not self.filter:
-            opts.append(
-                Option(
-                    Text(" ended (last 24h) hidden · e shows · f searches older", style="dim"),
-                    disabled=True,
-                )
-            )
+        if ended:
+            hint = Text(f" {ended} ended · e shows", style="dim")
+            opts.append(Option(hint, disabled=True))
         return opts
 
     def action_toggle_projects(self) -> None:
@@ -1558,7 +1757,7 @@ class Watch(App[None]):
         box.remove_children()
         box.set_class(bool(choices), "show")
         if tool:
-            box.mount(Static(Text(f"! {tool}", style="bold yellow")))
+            box.mount(Static(Text().append(f"! {tool}", style="bold yellow")))
         if choices and not controllable:
             reason = (row or {}).get("control_reason") or "Read only · answer in the owning app"
             box.mount(Static(Text(reason, style="dim")))
@@ -1577,9 +1776,9 @@ class Watch(App[None]):
         if line.display:
             if log.calls:
                 label, ts = list(log.calls.values())[-1]
-                line.update(Text(f"▸ {label} · running {since(ts)}"))
+                line.update(Text(f"▸ {label} · running {since(ts)}"), layout=False)
             else:
-                line.update(Text(f"… thinking · {since(log.last_ts)}"))
+                line.update(Text(f"… thinking · {since(log.last_ts)}"), layout=False)
 
     def update_queued(self, row: dict[str, Any] | None) -> None:
         """Messages waiting for the agent to be free; tap one to cancel it."""
@@ -1641,11 +1840,12 @@ class Watch(App[None]):
                 if option.id == sid and listing.highlighted != index:
                     listing.highlighted = index
                     break
-            self.load_history(sid)
-            self.load_edited(sid)
             self.selected_pane = (self.current() or {}).get("tmux_pane")
-            self.stream(sid)
-            self.show_files(self.current())
+            now = time.monotonic()
+            passing = now - self.switched_at < PASSING
+            self.switched_at = now
+            self.stream(sid, PASSING if passing else 0)
+            self.update_header(self.current())
             self.update_actions(self.current())
             self.update_queued(self.current())
             self.refresh_bindings()
@@ -1655,15 +1855,19 @@ class Watch(App[None]):
         self.stream_state = "Select a session to read its transcript"
         self.update_connection()
         self.query_one("#header", Static).update(Text("Select a session", style="dim"))
-        await self.query_one("#log", Transcript).reset(self.narrow, self.markdown)
+        await self.query_one("#log", Transcript).show([], self.markdown)
 
     @work(exclusive=True, group="follow")
-    async def stream(self, sid: str) -> None:
+    async def stream(self, sid: str, delay: float = 0) -> None:
         """Follow the session's events. If the stream drops (e.g. the daemon restarted), keep
         reconnecting, with the transcript reloaded each time, until another session is picked."""
         log = self.query_one("#log", Transcript)
         self.stream_state = "Loading transcript"
-        self.update_connection()
+        if delay:
+            await asyncio.sleep(delay)  # moving on cancels this
+        self.load_history(sid)
+        self.load_edited(sid)
+        self.show_files(self.current())
         while True:
             row = self.current()
             try:
@@ -1671,15 +1875,14 @@ class Watch(App[None]):
                 first = await anext(it)
                 self.stream_state = "Transcript connected"
                 self.update_connection()
-                await log.reset(self.narrow, self.markdown, row.get("seen_at") if row else None)
-                s = first["session"]
-                self.query_one("#header", Static).update(session_header(s, compact=self.narrow))
-                with self.batch_update():
-                    for ev in first["events"]:
-                        log.add(ev)
+                seen_at = row.get("seen_at") if row else None
+                await log.show(first["events"], self.markdown, seen_at)
+                self.update_header(first["session"])
                 self.tick_running()
                 async for ev in it:
                     log.add(ev)
+                    if ev["kind"] in ("status_change", "approval_request"):
+                        self.refresh_after_control()  # now, not at the next poll
             except (OSError, RuntimeError, StopAsyncIteration):
                 pass
             if self.selected != sid:
@@ -1831,6 +2034,7 @@ class Watch(App[None]):
             return
         self.tapbar_shown = items
         bar = self.query_one("#tapbar", Horizontal)
+        bar.set_class(not self.narrow, "slim")  # a mouse needs less than a thumb
         bar.remove_children()
         buttons = [
             Button(
@@ -1922,12 +2126,13 @@ class Watch(App[None]):
         target = next((r for r in self.rows if r["id"] == self.prompt_target), None)
         name = name_of(target) if target else short_id(self.prompt_target or "")
         if self.prompt_mode in ("send", "queue"):
+            gap = "\n" if self.narrow else " · "
             verb = "Queue" if self.prompt_mode == "queue" else "Reply"
             text = f"{verb} to {name} · {short_id(self.prompt_target or '')}"
             if self.submitting:
-                text += "\nSending… draft preserved"
+                text += f"{gap}Sending… draft preserved"
             else:
-                text += "\nEnter queues" if self.composer_queues() else "\nEnter sends"
+                text += gap + ("Enter queues" if self.composer_queues() else "Enter sends")
                 text += " · Shift+Enter newline · Esc saves draft"
         else:
             text = (
@@ -1975,9 +2180,7 @@ class Watch(App[None]):
         # Always open the box, even where sending will fail (the error says why and the text is
         # kept): otherwise what you type next would land on the list as commands (a, d, x, …).
         if self.selected:
-            self.open_prompt(
-                "send", f"message to {short_id(self.selected)} · enter sends · esc cancels"
-            )
+            self.open_prompt("send", "Type a message")
 
     @on(Button.Pressed, "#replies Button")
     def reply_pressed(self, event: Button.Pressed) -> None:
@@ -2000,7 +2203,9 @@ class Watch(App[None]):
     async def open_diff(self, path: str) -> None:
         from agentctl.daemon.fleet import file_diff
 
-        self.push_screen(Diff(path, await asyncio.to_thread(file_diff, path)))
+        diff = await asyncio.to_thread(file_diff, path)
+        lines = await asyncio.to_thread(coloured, path, diff)
+        self.push_screen(Diff(tilde(path), diff, lines))
 
     @work
     async def action_search(self) -> None:

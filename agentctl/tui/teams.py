@@ -13,6 +13,9 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Select, Static, TextArea, Tree
 
+from agentctl.cli import AGENT
+from agentctl.tui.presentation import COLOUR, GROUP_STYLE
+
 Rpc = Callable[..., Awaitable[Any]]
 # Textual renamed its no-selection sentinel; keep the supported older releases working.
 NO_SELECTION = getattr(Select, "NULL", Select.BLANK)
@@ -32,7 +35,7 @@ class TeamForm(ModalScreen[dict[str, Any] | None]):
     TeamForm > VerticalScroll { width: 92%; max-width: 78; height: auto; max-height: 90%;
         padding: 1 2; background: $surface; border: round $accent; }
     TeamForm .caption { height: auto; margin-top: 1; text-style: bold; color: $text-muted; }
-    TeamForm .form-title { text-align: center; color: $text; margin: 0 0 1 0; }
+    TeamForm .form-title { color: $text; margin: 0 0 1 0; }
     TeamForm .hint { color: $text-muted; margin: 1 0; }
     TeamForm TextArea { height: 7; }
     TeamForm Horizontal { height: auto; align-horizontal: right; }
@@ -140,8 +143,8 @@ class TeamDetail(ModalScreen[str | None]):
     TeamDetail { align: center middle; }
     TeamDetail > VerticalScroll { width: 92%; max-width: 104; height: 90%;
         padding: 1 2; background: $surface; border: round $accent; }
-    TeamDetail .caption { margin: 1 0; text-style: bold; color: $accent; }
-    TeamDetail .detail-title { text-align: center; padding-bottom: 1;
+    TeamDetail .caption { margin: 1 0; text-style: bold; color: $secondary; }
+    TeamDetail .detail-title { padding-bottom: 1;
         border-bottom: solid $panel; }
     TeamDetail Horizontal { height: auto; layout: grid; grid-size: 2;
         grid-gutter: 0 1; margin-top: 1; }
@@ -176,37 +179,93 @@ class TeamDetail(ModalScreen[str | None]):
         self.dismiss(None if event.button.id == "close" else event.button.id)
 
 
+# status -> its mark and colour; the first ones are waiting for you
+ASSIGNMENT = {
+    "proposed": ("!", "yellow"), "blocked": ("!", "yellow"), "unknown": ("!", "yellow"),
+    "reported_complete": ("?", "cyan"), "queued": ("○", "dim"), "waiting": ("○", "dim"),
+    "sending": ("●", "green"), "sent": ("●", "green"), "accepted": ("✓", "green"),
+    "failed": ("✗", "red"), "cancelled": ("·", "dim"),
+}  # fmt: skip
+RUN = {"running": ("●", "green"), "paused": ("○", "yellow")}
+PERMISSION = {
+    "observe": "observe: read only",
+    "propose": "propose: you approve each assignment",
+    "delegate": "delegate: the coordinator sends work itself",
+}
+
+
+def assignment_label(a: dict[str, Any]) -> Text:
+    """Its mark, the request's first line, then the status and what it waits for."""
+    mark, colour = ASSIGNMENT.get(a["status"], ("·", "dim"))
+    label = Text().append(f"{mark} ", style=colour).append(a["text"].splitlines()[0][:60])
+    status = a["status"].replace("_", " ")
+    if a.get("after") and a["status"] in ("proposed", "queued", "blocked"):
+        status += f" after {len(a['after'])}"
+    return label.append(f"  {status}", style="dim")
+
+
+def session_mark(session: dict[str, Any]) -> Text:
+    status = session.get("status", "ended")
+    return Text().append(f"{GROUP_STYLE[status][0]} ", style=COLOUR.get(status, "dim"))
+
+
+def heading(text: str, count: int) -> Text:
+    return Text().append(text, style="bold cyan").append(f"  {count}", style="dim")
+
+
+def facts(
+    title: str,
+    state: str,
+    rows: list[tuple[str, str]],
+    sections: list[tuple[str, str]],
+    note: str = "",
+) -> Text:
+    """The inspector's one layout: what it is, its details in a column, longer text, a note.
+    One Text, so it can all be selected."""
+    t = Text().append(title, style="bold").append(f"  {state}", style="dim")
+    for i, (key, value) in enumerate((k, v) for k, v in rows if v):
+        t.append("\n" if i else "\n\n").append(f"{key:<12}", style="dim").append(value)
+    for head, body in sections:
+        if body:
+            t.append(f"\n\n{head}\n", style="bold cyan").append(body)
+    return t.append(f"\n\n{note}" if note else "", style="dim")
+
+
 class TeamsScreen(ModalScreen[TeamIntent | None]):
     """Tree edges carry grants; selection opens a complete inspector or editor."""
 
     DEFAULT_CLASSES = "teams-dialog"
     DEFAULT_CSS = """
-    TeamsScreen { background: $background; align: center middle; }
-    TeamsScreen #team-frame { width: 96%; max-width: 140; height: 94%;
-        border: round $panel; background: $surface; padding: 0 1; }
-    TeamsScreen #team-title { height: auto; padding-top: 1;
-        text-style: bold; text-align: center; }
-    TeamsScreen #team-subtitle { height: auto; text-align: center;
-        color: $text-muted; margin-bottom: 1; }
-    TeamsScreen #team-picker { margin-bottom: 1; }
-    TeamsScreen #team-body { height: 1fr; margin-top: 1; border-top: solid $panel; }
-    TeamsScreen #team-graph { width: 43%; border-right: solid $panel; padding: 1; }
-    TeamsScreen #team-inspector { width: 1fr; padding: 1 2; }
+    TeamsScreen { background: $background; }
+    TeamsScreen #team-frame { width: 100%; height: 1fr; }
+    TeamsScreen #team-title { height: 1; padding: 0 1; background: $panel; }
+    TeamsScreen #team-picker { display: none; margin: 0 1; }
+    TeamsScreen #team-picker.several { display: block; }
+    TeamsScreen #team-body { height: 1fr; border-top: solid $panel; }
+    TeamsScreen #team-body:ansi { border-top: solid ansi_bright_black; }
+    TeamsScreen #team-graph { width: 43%; border-right: solid $panel; padding: 0 1;
+                              background: $surface; }
+    TeamsScreen #team-inspector { width: 1fr; padding: 0 2; }
     TeamsScreen #team-info { height: auto; margin-bottom: 1; }
-    TeamsScreen .caption { text-style: bold; color: $accent; margin-top: 1; }
+    /* one line each with a mouse; phones get tall ones, for tapping */
     TeamsScreen .toolbar { height: auto; layout: grid; grid-size: 4; grid-gutter: 0 1; }
-    TeamsScreen #team-inspector .toolbar { grid-size: 2; }
-    TeamsScreen Button { min-width: 0; width: 1fr; }
-    TeamsScreen #team-error { height: auto; color: $error; padding: 0 1; }
-    TeamsScreen.narrow #team-frame { width: 100%; height: 100%; border: none; padding: 0 1; }
-    TeamsScreen.narrow #team-title { padding-top: 0; }
-    TeamsScreen.narrow #team-subtitle { margin-bottom: 0; }
-    TeamsScreen.narrow #team-picker { margin-bottom: 0; }
-    TeamsScreen.narrow #team-body { margin-top: 0; }
+    TeamsScreen #team-actions { padding: 0 1; }
+    TeamsScreen #team-inspector .toolbar { grid-size: 3; }
+    TeamsScreen Button { min-width: 0; width: 1fr; height: 1; border: none !important; }
+    TeamsScreen.roomy #team-actions { layout: horizontal; }
+    TeamsScreen.roomy #team-actions Button { width: auto; padding: 0 1; margin-right: 1; }
+    TeamsScreen.narrow Button { height: 3; text-wrap: wrap; content-align: center middle; }
+    TeamsScreen .toolbar Button.-default { background: $panel; }
+    TeamsScreen #back { display: none; }
+    TeamsScreen.narrow #back { display: block; }
+    TeamsScreen #team-graph, TeamsScreen #team-inspector { scrollbar-size: 1 1;
+        scrollbar-color: $panel; scrollbar-color-hover: $accent;
+        scrollbar-background: $background; overflow-x: hidden; }
+    TeamsScreen #team-error { height: auto; color: $error; padding: 0 1; display: none; }
     TeamsScreen.narrow #team-body { layout: vertical; }
     TeamsScreen.narrow #team-graph { width: 100%; height: 40%; border-right: none; padding: 0; }
-    TeamsScreen.narrow #team-inspector { width: 100%; height: 1fr; padding: 1 0; }
-    TeamsScreen.narrow .toolbar { grid-size: 2; }
+    TeamsScreen.narrow #team-inspector { width: 100%; height: 1fr; padding: 0 1; }
+    TeamsScreen.narrow .toolbar { grid-size: 3; grid-rows: 3; grid-gutter: 1 1; }
     """
     BINDINGS = [
         Binding("escape", "dismiss(None)", "back"),
@@ -226,11 +285,8 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="team-frame"):
             yield Static("Teams", id="team-title")
-            yield Static(
-                "One coordinator. Connected sessions. Clear permissions.", id="team-subtitle"
-            )
-            yield Select([], prompt="Choose a team or create one", id="team-picker")
-            with Horizontal(classes="toolbar"):
+            yield Select([], prompt="Choose a team", id="team-picker", compact=True)
+            with Horizontal(classes="toolbar", id="team-actions"):
                 for label, action in [
                     ("New team", "new"),
                     ("Edit team", "edit-team"),
@@ -241,6 +297,7 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
                     ("Pause", "pause"),
                     ("End run", "end"),
                     ("Brief coordinator", "brief"),
+                    ("Wake on results: off", "wake"),
                     ("Back", "back"),
                 ]:
                     yield Button(
@@ -248,7 +305,9 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
                     )
             yield Static("", id="team-error")
             with Horizontal(id="team-body"):
-                yield Tree("No team selected", id="team-graph")
+                graph: Tree[Any] = Tree("No team selected", id="team-graph")
+                graph.auto_expand = False  # selecting a node, as each redraw does, would fold it
+                yield graph
                 with VerticalScroll(id="team-inspector"):
                     yield Static(
                         "Create a team, choose its coordinator, then connect workers.",
@@ -268,12 +327,13 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
         yield Footer()
 
     async def on_mount(self) -> None:
-        self.set_class(self.size.width < 80, "narrow")
+        self.on_resize()
         await self.reload()
         self.set_interval(2, self.reload)
 
     def on_resize(self) -> None:
         self.set_class(self.size.width < 80, "narrow")
+        self.set_class(self.size.width >= 130, "roomy")  # every action fits on one line
 
     async def reload(self) -> None:
         if self.busy or self.app.screen is not self:
@@ -290,10 +350,13 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
             with picker.prevent(Select.Changed):
                 picker.set_options([(t["name"], t["id"]) for t in teams])
                 picker.value = self.team["id"] if self.team else NO_SELECTION
+            picker.set_class(len(teams) > 1, "several")
             self.draw()
-            self.query_one("#team-error", Static).update("")
+            self.query_one("#team-error", Static).display = False
         except Exception as error:
-            self.query_one("#team-error", Static).update(Text(str(error)))
+            box = self.query_one("#team-error", Static)
+            box.update(Text(str(error)))
+            box.display = True
 
     async def action_reload(self) -> None:
         self.signature = ""
@@ -310,45 +373,54 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
         tree.clear()
         t = self.team
         self.update_controls()
+        state = ((t or {}).get("run") or {}).get("state") or "not started"
+        mark, colour = RUN.get(state, ("○", "dim"))
+        title = Text().append("◆ Teams", style="bold cyan")
+        if t:
+            title.append(f"   {mark} {state}", style=colour)
+        self.query_one("#team-title", Static).update(title)
         if not t:
             tree.root.set_label("No teams yet")
             return
-        run = t.get("run")
-        state = run["state"].upper() if run else "DRAFT"
-        tree.root.set_label(Text(f"{t['name']} · {state}", style="bold"))
+        tree.root.set_label(Text(t["name"], style="bold"))
         tree.root.data = ("team", "")
         coordinator = t.get("coordinator_session") or {}
+        name = coordinator.get("title") or t["coordinator"][:12]
         root = tree.root.add(
-            Text(f"Coordinator: {coordinator.get('title') or t['coordinator'][:12]}"),
+            session_mark(coordinator).append(name).append("  coordinator", "dim"),
             ("coordinator", t["coordinator"]),
             expand=True,
         )
         for m in t["workers"]:
             session = m.get("session") or {}
-            status = "HUMAN CONTROL" if m["held"] else session.get("status", "unavailable")
+            label = session_mark(session).append(m["role"])
             if not m["enabled"]:
-                status = "disconnected"
-            label = Text(f"{m['permission'].upper()} → {m['role']} · {status}")
-            label.stylize(
-                "yellow" if m["held"] else "cyan" if m["permission"] == "delegate" else ""
-            )
+                label.append("  disconnected", "dim")
+            elif m["held"]:
+                label.append("  you have control", "yellow")
+            else:
+                label.append(f"  {m['permission']}", "dim")
             root.add_leaf(label, ("worker", m["id"]))
-        assignments = tree.root.add("ASSIGNMENTS", ("team", ""), expand=True)
+        assignments = tree.root.add(
+            heading("Assignments", len(t["assignments"])), ("team", ""), expand=True
+        )
         for a in reversed(t["assignments"]):
             assignments.add_leaf(
-                Text(f"{a['status'].upper()} · {a['text'].splitlines()[0][:60]}"),
+                assignment_label(a),
                 ("assignment", a["id"]),
             )
         proposals = [p for p in t.get("proposals", []) if p["status"] == "pending"]
         pending_nodes = []
         if proposals:
             pending = tree.root.add(
-                f"SETUP PROPOSALS ({len(proposals)})", ("team", ""), expand=True
+                heading("Setup proposals", len(proposals)), ("team", ""), expand=True
             )
             for proposal in proposals:
                 pending_nodes.append(
                     pending.add_leaf(
-                        Text(f"REVIEW · {len(proposal['changes'])} worker changes"),
+                        Text()
+                        .append("! ", "yellow")
+                        .append(f"{len(proposal['changes'])} worker changes"),
                         ("proposal", proposal["id"]),
                     )
                 )
@@ -359,7 +431,8 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
         tree.root.expand()
         for node in [tree.root, root, *root.children, *assignments.children, *pending_nodes]:
             if node.data == self.selection:
-                tree.select_node(node)
+                # once the rebuilt lines exist; before that the cursor lands on the root
+                self.call_after_refresh(tree.move_cursor, node)
                 break
         self.inspect_summary()
 
@@ -428,68 +501,104 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
         m, a, proposal = self.worker(), self.assignment(), self.proposal()
         if m:
             session = m.get("session") or {}
-            text = (
-                f"CONNECTION · {m['role']}\n\n{m['id']}\nReference: {m['session_id']}\n"
-                f"{session.get('source', 'unavailable')} · {session.get('title') or ''}\n"
-                f"Control: {'available' if session.get('controllable') else 'read only'}\n"
-                f"Permission: {m['permission'].upper()}\n"
-                f"Intended model: {m.get('model') or 'agent default'} (effective unverified)\n"
-                f"Human control: {'yes' if m['held'] else 'no'}\n\n{m['brief']}"
-                "\n\nAssignments start a new agent chat. User conversations stay protected."
+            text = facts(
+                m["role"],
+                "worker" if m["enabled"] else "disconnected worker",
+                [
+                    ("Session", session.get("title") or m["session_id"]),
+                    ("Agent", AGENT.get(session.get("source", ""), "unavailable")),
+                    ("Control", "available" if session.get("controllable") else "read only"),
+                    ("Held", "you have control; release it to send work" if m["held"] else ""),
+                    ("Permission", PERMISSION[m["permission"]]),
+                    ("Model", f"{m.get('model') or 'agent default'} (effective unverified)"),
+                    ("Reference", m["session_id"]),
+                    ("Id", m["id"]),
+                ],
+                [("Brief", m["brief"])],
+                "Assignments start a new agent chat. User conversations stay protected.",
             )
         elif a:
-            text = (
-                f"ASSIGNMENT · {a['status'].upper()}\n\n{a['id']}\n\n{a['text']}\n\n"
-                f"Requested model: {a.get('requested_model') or 'agent default'} "
-                "(effective unverified)\n"
-                f"{a['detail']}\n\nInspect / Review opens the full request and reply."
+            model = a.get("requested_model") or "agent default"
+            text = facts(
+                "Assignment",
+                a["status"].replace("_", " "),
+                [
+                    ("Runs after", ", ".join(a.get("after") or [])),
+                    ("Model", f"{model} (effective unverified)"),
+                    ("Detail", a["detail"]),
+                    ("Id", a["id"]),
+                ],
+                [("Request", a["text"])],
+                "Inspect / Review opens the full request and reply.",
             )
         elif proposal:
             changes = "\n".join(
-                f"{change['action'].upper()} · {change.get('role') or change.get('member')} · "
-                f"{change.get('permission', '')} · {change.get('brief', '')}"
+                " · ".join(
+                    str(part)
+                    for part in (
+                        change["action"],
+                        change.get("role") or change.get("member"),
+                        change.get("permission"),
+                        change.get("brief"),
+                    )
+                    if part
+                )
                 for change in proposal["changes"]
             )
-            text = (
-                f"SETUP PROPOSAL · {proposal['status'].upper()}\n\n{proposal['id']}\n"
-                f"{proposal['detail']}\n\n{changes}\n\n"
+            text = facts(
+                "Setup proposal",
+                proposal["status"],
+                [("Detail", proposal["detail"]), ("Id", proposal["id"])],
+                [("Worker changes", changes)],
                 "Approval applies the worker changes, checks the permission ceiling, and pauses "
-                "the run for review."
+                "the run for review.",
             )
         else:
             run = t.get("run") or {}
-            contact = "connected" if t.get("last_mcp_contact") else "setup required"
-            events = "\n".join(f"{e['kind']}: {e['detail']}" for e in t["events"][:10])
-            text = (
-                f"GOAL\n{t['goal']}\n\nRUN · {run.get('state', 'draft').upper()}\n"
-                f"{run.get('reason', '')}\nMCP: {contact}\nRevision: {t['revision']}\n"
-                f"Worker permission ceiling: {t.get('permission_ceiling', 'delegate')}\n\n"
+            text = facts(
+                t["name"],
+                run.get("state") or "not started",
+                [
+                    ("Run", run.get("reason", "")),
+                    ("MCP", "connected" if t.get("last_mcp_contact") else "setup required"),
+                    ("Workers", f"at most {t.get('permission_ceiling', 'delegate')}"),
+                    ("Revision", str(t["revision"])),
+                ],
+                [
+                    ("Goal", t["goal"]),
+                    (
+                        "Activity",
+                        "\n".join(f"{e['kind']}: {e['detail']}" for e in t["events"][:10]),
+                    ),
+                ],
                 "Start enables routing. Brief coordinator opens a message for you to send.\n"
-                "Pause stops future sends; running agents keep working.\n\nACTIVITY\n" + events
+                "Pause stops future sends; running agents keep working.",
             )
-        rendered = Text(text)
-        rendered.stylize("bold cyan", 0, len(text.splitlines()[0]))
-        self.query_one("#team-info", Static).update(rendered)
+        self.query_one("#team-info", Static).update(text)
 
     def update_controls(self) -> None:
-        """Keep available actions and their labels tied to the inspected node."""
+        """Only the actions that apply to the team and the inspected node, labelled for them."""
         t, m, a, proposal = self.team, self.worker(), self.assignment(), self.proposal()
         state = ((t or {}).get("run") or {}).get("state")
-        for action in ("edit-team", "connect", "setup", "brief"):
-            self.query_one(f"#{action}", Button).disabled = t is None
-        start = self.query_one("#start", Button)
-        start.label = "Resume run" if state == "paused" else "Start run"
-        start.disabled = not t or state == "running"
-        self.query_one("#pause", Button).disabled = state != "running"
-        self.query_one("#end", Button).disabled = state not in ("running", "paused")
-        for action in ("edit", "disconnect", "hold"):
-            self.query_one(f"#{action}", Button).disabled = m is None
-        self.query_one("#hold", Button).label = "Release worker" if m and m["held"] else "Take over"
-        inspect = self.query_one("#inspect", Button)
-        inspect.disabled = a is None and proposal is None
-        inspect.label = "Review setup" if proposal else "Inspect / Review"
-        for action in ("transcript", "reply", "terminal"):
-            self.query_one(f"#{action}", Button).disabled = self.session_id() is None
+        wakes = (t or {}).get("on_results") == "wake"
+        shown = {
+            **dict.fromkeys(("edit-team", "connect", "setup", "brief", "wake"), t is not None),
+            "start": t is not None and state != "running",
+            "pause": state == "running",
+            "end": state in ("running", "paused"),
+            **dict.fromkeys(("edit", "disconnect", "hold"), m is not None),
+            "inspect": a is not None or proposal is not None,
+            **dict.fromkeys(("transcript", "reply", "terminal"), self.session_id() is not None),
+        }
+        for action, applies in shown.items():
+            self.query_one(f"#{action}", Button).display = applies
+        for action, label in {
+            "wake": f"Wake on results: {'on' if wakes else 'off'}",
+            "start": "Resume run" if state == "paused" else "Start run",
+            "hold": "Release worker" if m and m["held"] else "Take over",
+            "inspect": "Review setup" if proposal else "Inspect / Review",
+        }.items():
+            self.query_one(f"#{action}", Button).label = label
 
     @work(group="team-control")
     async def action_create(self) -> None:
@@ -545,6 +654,15 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
         elif action == "brief":
             brief = await call("team_brief")
             self.dismiss(TeamIntent("reply", brief["session_id"], brief["text"]))
+        elif action == "wake":
+            on = t.get("on_results") == "wake"
+            await call("team_policy", on_results="manual" if on else "wake")
+            if not on:
+                self.notify(
+                    f"The coordinator gets a message when assignments finish, at most "
+                    f"{t.get('max_wakes', 10)} per run. Each one is a turn and uses tokens.",
+                    timeout=8,
+                )
         elif action in ("connect", "edit", "edit-team"):
             if action == "edit" and not m:
                 raise ValueError("Select a worker connection to edit")
@@ -573,7 +691,7 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
             setup = await call("team_mcp_setup")
             await self.app.push_screen_wait(
                 TeamDetail(
-                    "SCOPED MCP SETUP",
+                    "Scoped MCP setup",
                     [
                         (
                             "Register in the coordinator's agent, then reconnect that session",
@@ -619,9 +737,9 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
                     TeamDetail(
                         proposal["id"],
                         [
-                            ("PROPOSED WORKER CHANGES", json.dumps(proposal["changes"], indent=2)),
-                            ("PERMISSION CEILING", t.get("permission_ceiling", "delegate")),
-                            ("REVIEW", "Approval applies these changes and pauses the run."),
+                            ("Proposed worker changes", json.dumps(proposal["changes"], indent=2)),
+                            ("Permission ceiling", t.get("permission_ceiling", "delegate")),
+                            ("Review", "Approval applies these changes and pauses the run."),
                         ],
                         [("Approve setup", "approve"), ("Reject setup", "reject")],
                     )
@@ -639,15 +757,17 @@ class TeamsScreen(ModalScreen[TeamIntent | None]):
                 actions.append(("Accept result", "accept"))
             if a["status"] in ("proposed", "queued", "waiting", "blocked"):
                 actions.append(("Cancel assignment", "cancel"))
+            if a["status"] == "blocked":
+                actions.append(("Send without waiting", "unblock"))
             if a["status"] == "unknown":
                 actions.append(("Inspected; close tracking", "resolve_unknown"))
             result = await self.app.push_screen_wait(
                 TeamDetail(
                     a["id"],
                     [
-                        ("STATUS", a["status"] + "\n" + a["detail"]),
-                        ("REQUEST", a["text"]),
-                        ("FULL REPORTED REPLY", a["reply"] or "No reply recorded yet"),
+                        ("Status", a["status"].replace("_", " ") + "\n" + a["detail"]),
+                        ("Request", a["text"]),
+                        ("Full reported reply", a["reply"] or "No reply recorded yet"),
                     ],
                     actions,
                 )

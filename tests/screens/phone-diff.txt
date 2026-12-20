@@ -1,0 +1,34 @@
+ ! 1   ? 1   ● 1   1 unread              Live
+ Refactor the parser
+ ╭─────────────────────────────────────────╮
+─│ ~/w/api/parser.py  +3  −2               │──
+ │                                         │
+ │   8       """Turns a [line] into        │
+ │ tokens."""                              │
+ │   9                                     │
+ │  10       def parse(self, line: str) -> │▇
+ │ list[str]:                              │
+ │  11 -         return line.split(" ")    │
+ │  11 +         # quoted words stay whole │
+▌│  12 +         return shlex.split(line)  │
+▌│   ⋯  def main() -> None:                │
+▌│ 120 -     print(1)                      │
+▌│ 121 +     print(2)                      │
+▌│ 122       return None                   │
+▌│                                         │
+▌│                                         │
+ │                                         │
+ │                                         │
+ │                                         │
+▊│                                         │▔▎
+▊│                                         │ ▎
+▊│                                         │▁▎
+›│                                         │
+ │                                         │
+›│                                         │
+ │                                         │
+›│                                         │
+ │                                         │
+▔╰─────────────────────────────────────────╯▔▔
+        cancel                  queue
+▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁

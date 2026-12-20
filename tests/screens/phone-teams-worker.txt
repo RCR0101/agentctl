@@ -1,0 +1,34 @@
+ ◆ Teams   ○ not started
+                                  Connect
+    New team      Edit team        worker
+
+
+
+  New session     MCP setup      Start run
+
+
+     Brief         Wake on
+  coordinator    results: off       Back
+
+──────────────────────────────────────────────
+▼ Release
+├── ▼ ● refactor parser  coordinator
+│   └── ! Builder  propose
+└── ▼ Assignments  2
+    ├── ! Build the UI  blocked after 1
+    └── ✓ Write the API  accepted
+
+
+ Builder  worker
+
+ Session     deploy script
+ Agent       Codex
+ Control     available
+ Permission  propose: you approve each
+ assignment                                 ▁
+ Model       agent default (effective
+ unverified)
+ Reference   bbbb2222
+ Id          member-xxxxxxxxxxxx
+
+ Brief

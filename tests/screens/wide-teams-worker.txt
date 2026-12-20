@@ -1,0 +1,34 @@
+ ◆ Teams   ○ not started
+   New team     Edit team     Connect worker     New session     MCP setup     Start run     Brief coordinator     Wake on results: off
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ▼ Release                                                 │  Builder  worker
+ ├── ▼ ● refactor parser  coordinator                      │
+ │   └── ! Builder  propose                                │  Session     deploy script
+ └── ▼ Assignments  2                                      │  Agent       Codex
+     ├── ! Build the UI  blocked after 1                   │  Control     available
+     └── ✓ Write the API  accepted                         │  Permission  propose: you approve each assignment
+                                                           │  Model       agent default (effective unverified)
+                                                           │  Reference   bbbb2222
+                                                           │  Id          member-xxxxxxxxxxxx
+                                                           │
+                                                           │  Brief
+                                                           │  Build the parser
+                                                           │
+                                                           │  Assignments start a new agent chat. User conversations stay protected.
+                                                           │
+                                                           │      Edit connection             Disconnect                 Take over
+                                                           │      Open transcript                Reply                 Open terminal
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+  esc back  r refresh  n new team

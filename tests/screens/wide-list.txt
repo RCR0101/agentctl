@@ -1,0 +1,34 @@
+ ◆ agentctl  ! 1 approval   ? 1 waiting   ● 1 working   1 unread                                                                       Live
+  api ────────────────────────────────────── 2  │ APPROVE  Refactor the parser
+ ! Refactor the parser                 cc   2m  │ Claude Code · /w/api · 0000aaaa
+   Bash: rm -rf build                           │───────────────────────────────────────────────────────────────────────────────────────────
+ ● Upgrade Textual                     cx   3m  │
+   ▸ Bash pytest -q                             │
+  web ────────────────────────────────────── 2  │
+ ? Fix the flaky log…  3 new  ctx 85%  oc  12m  │
+   ◆ All tests pass; the API is unchanged.      │
+ ○ A title that is much to…  1 queued  ag   2h  │
+  1 ended · e shows                             │
+                                                │
+                                                │
+                                                │
+                                                │ ▌ HH:MM › Please split the lexer out
+                                                │
+                                                │ ▸ HH:MM 2 tools · last Edit parser.py · 1 failed
+                                                │
+                                                │ ◆ HH:MM
+                                                │ Plan
+                                                │
+                                                │ I kept the API.
+                                                │
+                                                │ • one
+                                                │ • two
+                                                │
+                                                │   x = 1
+                                                │
+                                                │ Done.
+                                                │
+                                                │▌ ! Bash: rm -rf build
+                                                │▌  1. Yes
+                                                │▌  2. No
+  space read  a approve  d deny  s reply  n new  / find  ? keys  q quit                                                       ▏  ^p palette

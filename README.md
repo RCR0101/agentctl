@@ -1,6 +1,6 @@
 # agentctl
 
-Watch and drive your Claude Code, Codex and opencode sessions on a Mac, from the Mac or from
+Watch and drive your Claude Code, Codex, opencode and Antigravity sessions on a Mac, from the Mac or from
 your phone over SSH. It lists every session with what it's doing (working, needs approval,
 waiting for you), streams transcripts live, and lets you reply, approve, deny or interrupt.
 The dashboard works down to about 45 columns, so a phone in portrait is fine.
@@ -11,7 +11,7 @@ has no network listener, no cloud and no telemetry. Remote access is plain SSH.
 ## Install
 
 You need macOS, [uv](https://docs.astral.sh/uv/) and tmux, plus at least one of `claude`,
-`codex` or `opencode`.
+`codex`, `opencode` or `agy` (the Antigravity CLI).
 
 ```sh
 brew install uv tmux
@@ -29,7 +29,7 @@ agentctl setup
 2. **Run the daemon under launchd**, so it starts at login in your desktop session. Agents
    it launches can then use your Claude subscription login (in the Keychain) even when you're
    connected over SSH.
-3. **Alias `claude`, `codex` and `opencode`** to `agentctl claude` etc. in `~/.zshrc`, in a
+3. **Alias `claude`, `codex`, `opencode` and `agy`** to `agentctl claude` etc. in `~/.zshrc`, in a
    marked block. Every session you start then runs inside agentctl and can be controlled from
    the phone. `command claude` bypasses the alias.
 
@@ -60,7 +60,7 @@ dashboard after changing UI code. Without `--editable`, reinstall after pulling.
 
 ## Using it
 
-Start agents as usual: `claude`, `codex`, `opencode` (with the aliases), or
+Start agents as usual: `claude`, `codex`, `opencode`, `agy` (with the aliases), or
 `agentctl new claude ~/proj` to start one in the background. Then, from anywhere:
 
 ```sh
@@ -74,7 +74,7 @@ agentctl interrupt <id>
 agentctl attach <id>           # open the session's terminal; Ctrl-] d to leave
 agentctl send <id> -l "then run the tests"   # queued: sent once it's free
 agentctl digest                # what happened since you last looked
-agentctl usage                 # plan limits (Codex)
+agentctl usage                 # plan limits (Claude, Codex, Antigravity)
 agentctl rename <id> "name"    # your own name for it
 agentctl close <id>            # quit the agent (resumable with adopt)
 ```
@@ -91,13 +91,19 @@ clicking a session selects its preview without attaching. While reading a transc
 stays in the transcript; `Ctrl+T` explicitly opens the terminal.
 Space opens its fullscreen transcript, and Esc returns to the dashboard. On a phone, Enter
 opens the fullscreen transcript. `Ctrl+T` opens the agent's terminal at any width.
-`Ctrl+P` searches the available commands. Status groups have full-width colored headings and
-distinct markers, so approvals, input requests and running sessions stand apart.
+`Ctrl+P` searches the available commands.
+
+Each session is one line: a status mark, its title, the agent (`cc`, `cx`, `oc`, `ag`) and how
+long ago it was active. `!` needs approval, `?` is waiting for you, `●` is working, `○` is idle
+and `·` has ended; a bold title is working or has something unread. A second line appears only
+when there's something to act on or read: what it wants approved, the tool it's running, or an
+unread reply. Context use shows from 60%, and Claude's prompt cache in its last 5 minutes; the
+selected session's header always has both, with its folder and id.
 
 On a phone (under 80 columns) it's built for the phone rather than squeezed down: one
 full-height page at a time, with large buttons along the bottom.
 
-- **Sessions.** One card per session, with a coloured bar for its status: what it wants
+- **Sessions.** One card per session, with the same marks: what it wants
   approved, the tool it's running, or the start of its last reply. The bottom bar starts a
   new session, searches, and shows how many sessions have something unread. When one needs
   you, **review N** takes you to it.
@@ -127,6 +133,7 @@ On the session list, Esc clears an applied filter. `Ctrl+Q` always exits the das
 | `Ctrl+T` | open its terminal; `Ctrl-] d` returns |
 | `Ctrl+P` | search available commands |
 | `g` | go to a session needing approval |
+| `Ctrl+G` | teams |
 | `w` | review the latest observed request, full reply, recorded tool outputs, tool-edited files and current Git changes. Git changes include all sessions and manual edits; recorded tool outcomes are shown without inferring whether the task succeeded |
 | `v` | show or hide project files (a separate page on a phone) |
 | `s` | send a message. Quick replies sit under the box: tap one to put it in, then Enter. Edit them in `~/.agentctl/replies`, one per line |
@@ -145,7 +152,7 @@ On the session list, Esc clears an applied filter. `Ctrl+Q` always exits the das
 | `/` | filter the list by id, title or folder |
 | `f` | search what was said in every session (your messages and the replies, not tool output); Enter on a match opens its session |
 | `h` | messages sent through agentctl and their delivery states, saved across dashboard and daemon restarts; select one to reuse it |
-| Enter on a file | its diff since the last commit. `●` marks files the session edited (with an edit tool; edits made through shell commands aren't seen), a dim `●` the folders holding them |
+| Enter on a file | its diff since the last commit, with line numbers and syntax colours. `●` marks files the session edited (with an edit tool; edits made through shell commands aren't seen), a dim `●` the folders holding them |
 | `e` | show or hide ended sessions |
 | `m` | raw text instead of rendered Markdown |
 | `b` | bell and a Mac notification with the alerts below |
@@ -168,7 +175,7 @@ first letter.
 - a message you sent hasn't shown up in the session's transcript 30 s after the agent was
   free to take it (a short "has your message" toast confirms the ones that arrive).
 
-**Themes:** the default `textual-dark` draws its own background, so it looks the same in any
+**Themes:** the default `agentctl` draws its own background, so it looks the same in any
 truecolor terminal. `ansi-dark` and `ansi-light` use your terminal's own 16 colors and
 background instead: pick one of these for a light or transparent terminal, a custom color
 scheme, or a terminal without truecolor (macOS Terminal.app, some SSH clients). The other
@@ -180,7 +187,7 @@ Across sessions, the dashboard and `ls` show:
 
 - **Unread:** cards say "3 new" for replies you haven't read. Opening a session (or
   `agentctl tail`) marks it read, and its transcript has a "── new since 09:52 ──" line.
-- **Overlaps:** `!` marks two live agents working in the same git repo at once, or that edited
+- **Overlaps:** `overlap` (`!` in `ls`) marks two live agents working in the same git repo at once, or that edited
   the same file in the last two hours. A toast appears when a new overlap starts.
 - **Queued follow-ups:** "N queued" marks messages waiting to be sent. Each goes out once the agent is
   waiting for input, one per finished turn.
@@ -190,6 +197,8 @@ Across sessions, the dashboard and `ls` show:
 
 Each run of tool calls is folded into one line; tap it (or Tab to it and press Enter) to
 expand. Drag to select text; Ctrl+C copies it to the clipboard of the terminal you're using.
+A transcript opens at its newest messages; older ones load as you scroll up to the top (`Home`
+gets the next batch). Moving quickly through the session list loads only the one you stop on.
 Conversation messages are kept in full, including long replies, in both Markdown and raw
 views. Tool output previews remain compact. Review, search, delivery tracking and the
 dashboard use local data and make no additional model calls.
@@ -308,8 +317,17 @@ global MCP mode remains separate.
 the goal and role instructions in the normal composer for you to review and send.
 Creating, editing, inspecting, waiting, and routing run locally without model calls.
 Messages that make an agent reason or work consume that agent's normal tokens.
-Coordinators are not automatically awakened when results arrive; a running coordinator can
-use the local wait tool, or you can reply to it yourself.
+By default a coordinator isn't told when results arrive; while running it can use the local
+wait tool, or you can reply to it yourself. **Wake on results** (or `agentctl teams policy
+<team> --on-results wake`) messages it when assignments finish: one message however many
+finished, at most 10 per start or resume (`--max-wakes`), after which the run pauses. Each wake
+is a normal turn and uses tokens. Only you can turn it on; a coordinator can't.
+
+**Ordering work.** `agentctl teams assign <team> <worker> "…" --after <assignment>` holds an
+assignment until earlier ones finish, then sends it with their results included, marked as data.
+Add `--require-accepted` to hold it until you have accepted those results. If an earlier one
+fails or is cancelled, the dependent one is blocked until you unblock or cancel it. Coordinators
+can do the same through `assign_worker`'s `after`.
 
 Select assignments in the graph to inspect the full request and reported reply, approve a
 proposal, cancel pending work, or accept a result. A reported reply is not verification that
@@ -326,8 +344,7 @@ resume explicitly after reviewing them. A delegated worker can have one active c
 Teams, runs, events and assignment receipts survive daemon restarts. Runs restart paused;
 uncertain deliveries are never automatically retried. Inspect the worker transcript before
 closing unknown delivery tracking. Native terminal input cannot guarantee exactly-once delivery.
-This first version uses coordinator-to-worker trees; nested coordinators and worker dependency
-edges are not supported.
+Teams are coordinator-to-worker trees; nested coordinators are not supported.
 
 For scripts, `agentctl teams --help` lists create/add/setup/start/pause/resume/assign/review
 and other human controls. `agentctl teams brief <team>` prints the briefing without sending it.
@@ -357,6 +374,10 @@ rm -rf ~/.agentctl          # state, logs, backups
 - **Codex:** read through `codex app-server` and its rollout files.
 - **opencode:** read from its SQLite database (opened read-only), plus a small plugin loaded
   only into the opencodes agentctl starts. Your opencode config is never edited.
+- **Antigravity:** read from `~/.gemini/antigravity-cli` (its databases opened read-only) and
+  `agy usage`. Nothing is installed into it. Approvals press Enter only after the screen shows
+  the chosen option highlighted. An `agy` with several conversations open (Agent View) stays
+  read-only, because its terminal doesn't say which one it shows.
 - **Agent data is read-only.** agentctl never writes to agent transcripts or databases.
 - **Typing into sessions** uses tmux with arguments passed as arrays, never through a shell.
 - **Message contents aren't logged** unless you run the daemon with `--debug`.

@@ -1,0 +1,34 @@
+ ◆ agentctl  ! 1 approval   ? 1 waiting   ● 1 working   1 unread                                                                       Live
+ APPROVE  Refactor the parser
+ Claude Code · /w/api · 0000aaaa
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+
+
+ ▌ HH:MM › Please split the lexer out
+
+ ▸ HH:MM 2 tools · last Edit parser.py · 1 failed
+
+ ◆ HH:MM
+ Plan
+
+ I kept the API.
+
+ • one
+ • two
+
+   x = 1
+
+ Done.
+
+▌ ! Bash: rm -rf build
+▌  1. Yes
+▌  2. No
+ Reply to Refactor the parser · 0000aaaa · Enter queues · Shift+Enter newline · Esc saves draft
+▊▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▎
+▊ hello                                                                                                                                    ▎
+▊▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▎
+             continue                        yes, go ahead             run the tests and fix what fails      summarise what you changed
+                                cancel                                                                queue
+  esc back
