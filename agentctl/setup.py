@@ -16,10 +16,12 @@ from pathlib import Path
 
 import agentctl
 from agentctl import HOME, SOCKET_PATH, STATE_DIR, hooks, launcher
+from agentctl.adapters.antigravity import agy_exe
+from agentctl.models import SOURCES
 
 LABEL = "dev.sam.agentctld"
 PLIST = HOME / "Library" / "LaunchAgents" / f"{LABEL}.plist"
-AGENTS = ("claude", "codex", "opencode")
+AGENTS = tuple(SOURCES)
 BEGIN, END = "# >>> agentctl aliases >>>", "# <<< agentctl aliases <<<"
 TAILSCALE_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
@@ -76,6 +78,8 @@ def agent_exe(name: str) -> str | None:
     if name == "opencode":
         fallback = HOME / ".opencode" / "bin" / "opencode"
         return shutil.which("opencode") or (str(fallback) if fallback.exists() else None)
+    if name == "agy":
+        return agy_exe()
     return shutil.which(name)
 
 
@@ -203,7 +207,7 @@ def checks() -> list[Check]:
         else:
             add(Check(n, "info", "not installed"))
     if not any(found.values()):
-        out[-1] = Check("agents", "fail", "none of claude, codex, opencode found", "install one")
+        out[-1] = Check("agents", "fail", f"none of {', '.join(AGENTS)} found", "install one")
 
     info = ping()
     started = info.get("started") if info else None
@@ -255,7 +259,7 @@ def checks() -> list[Check]:
     names = [n for n in AGENTS if found[n]]
     if rc is None:
         add(Check("aliases", "info", f"shell {os.environ.get('SHELL')} not handled; "
-                  "alias claude/codex/opencode to `agentctl <name>` yourself"))  # fmt: skip
+                  f"alias {'/'.join(AGENTS)} to `agentctl <name>` yourself"))  # fmt: skip
     else:
         missing = [n for n in names if not aliased(rc, n)]
         if missing:

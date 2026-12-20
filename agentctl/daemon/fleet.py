@@ -14,6 +14,7 @@ from agentctl.models import STATUS_ORDER, Session, SessionEvent, short_id
 # Tool names that change files, across Claude (Edit, Write, ...), Codex (edit, apply_patch)
 # and opencode (edit, write, patch). Their summary is the path (Codex: "a, b").
 EDIT_TOOLS = {"edit", "write", "multiedit", "notebookedit", "apply_patch", "patch"}
+EDIT_TOOLS |= {"edit_file", "write_file"}  # Antigravity
 BUSY = ("working", "awaiting_approval")
 CONFLICT_WINDOW = timedelta(hours=2)  # edits older than this don't count as overlapping
 

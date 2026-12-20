@@ -294,7 +294,9 @@ assistant one written in the last 2 min; it's never controllable.
   background server, even if it is already running") keeps the thread in the TUI process, so
   agentctl passes it when `codex --help` lists it (0.145 doesn't). It goes before any
   subcommand: `codex --no-daemon resume <id>`.
-- **Which processes `adopt` will stop:** only one whose command name is `claude` or `codex`
+- **Antigravity 1.6.1** (verified 2026-12-19): SIGINT exits `agy` in ~2.6 s (rc 0) and releases
+  its presence lock. `agy --conversation <id>` reopens the same conversation under the same id.
+- **Which processes `adopt` will stop:** only one whose command name is `claude`, `codex` or `agy`
   *and* that has a terminal. Every desktop-app and background-server process shows `??` as
   its tty in `ps`.
 
@@ -324,3 +326,33 @@ output and exit code pass through unchanged. Nothing is sent anywhere, and no to
 `rate_limits: {limit_id, primary: {used_percent, window_minutes: 300, resets_at},
 secondary: {…, window_minutes: 10080, …}, plan_type: "plus"}`. That's the 5-hour and weekly
 windows, as of that reply.
+
+## Antigravity CLI (`agy` 1.6.1, verified 2026-12-19)
+
+Everything is under `~/.gemini/antigravity-cli/`.
+
+- `conversation_summaries.db`, table `conversation_summaries`: `conversation_id`, `title`,
+  `workspace_uris` (JSON list of `file://` URIs), `parent_conversation_id` (set for subagents),
+  `step_count` (0 for conversations opened and never used).
+- `brain/<id>/.system_generated/logs/transcript_full.jsonl`: one step per line, with
+  `step_index`, `type`, `status`, `created_at`. `USER_INPUT` wraps the prompt in
+  `<USER_REQUEST>`. `PLANNER_RESPONSE` has `content` and/or `tool_calls` (`name`, `args`; no
+  ids) and token counts; `input_tokens` excludes `cache_read_tokens`. `GENERIC` is a tool result,
+  in call order, starting with `Created At:` / `Completed At:` lines; `status: ERROR` adds `error`.
+- `conversations/<id>.db`, table `steps` (`idx`, `step_type`, `status`). Status numbers, from the
+  binary's protobuf descriptors: 1 pending, 2 running, 3 done, 6 canceled, 7 error, 8 generating,
+  9 waiting (for permission), 11 queued, 12 interrupted. Types seen: 14 user input, 15 planner,
+  17 error message, 23 checkpoint, 101 system message, 132 tool.
+- A turn that fails (seen: quota) ends in a type 17 step that isn't in the JSONL, so status is
+  read from `steps`.
+- `presence/<id>.lock`: held with `flock` by the process that has the conversation open.
+  `F_GETLK` reports no pid for it, so agentctl asks `lsof -c agy`. A new conversation gets one at
+  its first message.
+- `agy usage --json`: quota windows with `remaining_fraction` and `reset_time`. It creates no
+  conversation.
+- Input is ready when `? for shortcuts` is on screen. An unknown folder first asks "Do you trust
+  the contents of this project?". Out of quota, a menu opens with "Upgrade your plan" selected and
+  `↑/↓ Navigate` below it; its colours split that text, so match it without escape codes.
+- **Not verified live:** the permission prompt. Its wording ("Yes, allow once", "No, and tell …
+  what to do differently") comes from the binary, so `approve` reads the options from the screen
+  and refuses if it can't see which one is highlighted.

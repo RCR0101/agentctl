@@ -25,7 +25,7 @@ from rich.table import Table
 from rich.text import Text
 
 from agentctl import HOME, LOG_DIR, SOCKET_PATH, hooks, launcher
-from agentctl.models import short_id
+from agentctl.models import AGENT_CHOICES, COMMANDS, SOURCES, short_id
 from agentctl.setup import LABEL, PLIST
 from agentctl.teams_cli import app as teams_app
 
@@ -51,8 +51,13 @@ STATUS_STYLE = {
     "idle": "dim",
     "ended": "dim",
 }
-SRC = {"claude_code": "cc", "codex": "cx", "opencode": "oc"}
-AGENT = {"claude_code": "Claude Code", "codex": "Codex", "opencode": "opencode"}
+SRC = {"claude_code": "cc", "codex": "cx", "opencode": "oc", "antigravity": "ag"}
+AGENT = {
+    "claude_code": "Claude Code",
+    "codex": "Codex",
+    "opencode": "opencode",
+    "antigravity": "Antigravity",
+}
 ORIGIN = {"desktop": ("app", "desktop app"), "sdk": ("sdk", "SDK")}
 
 
@@ -67,7 +72,6 @@ def agent_name(r: dict[str, Any]) -> str:
     return f"{AGENT[r['source']]} {tag[1]}" if tag else AGENT[r["source"]]
 
 
-SOURCES = {"claude": "claude_code", "codex": "codex", "opencode": "opencode"}
 STATUS_SHORT = {
     "awaiting_approval": "APPROVE",
     "awaiting_input": "input",
@@ -216,6 +220,13 @@ def ctx_text(s: dict[str, Any], short: bool = False) -> Text:
     return Text(f"{tokens(used)} / {approx}{tokens(window)} ({pct}%)", style=style)
 
 
+def meter(pct: float, width: int = 10) -> Text:
+    """A small bar, coloured like the percentage beside it."""
+    full = min(width, round(pct * width / 100))
+    style = "red" if pct >= 80 else "yellow" if pct >= 60 else "green"
+    return Text("━" * full, style=style).append("━" * (width - full), style="bright_black")
+
+
 def cache_text(s: dict[str, Any], short: bool = False) -> Text:
     """Time left before the prompt cache expires (Claude only; Codex doesn't expose it).
     short: whole minutes, blank once expired, for the dense watch list."""
@@ -258,15 +269,9 @@ def approval_panel(
 def session_notes(s: dict[str, Any]) -> list[Text]:
     """Lines about the session beyond its status: overlapping agents, queued follow-ups."""
     notes = [Text(f"! {c}", style="yellow") for c in s.get("conflicts") or []]
-    if s.get("status_reason"):
-        notes.append(
-            Text(
-                f"Lifecycle: {s['status_reason']} · observed {s.get('status_observed_at')}",
-                style="dim",
-            )
-        )
-    else:
-        notes.append(Text("Lifecycle evidence: unknown (no observation recorded)", style="dim"))
+    # The evidence itself is in `tail --json`; here, only say when the status is a guess.
+    if "infer" in (s.get("status_reason") or "") and s["status"] != "ended":
+        notes.append(Text("Status inferred from recent activity", style="dim"))
     if not s.get("controllable") and s.get("control_reason"):
         notes.append(Text(s["control_reason"], style="dim"))
     if s.get("queued"):
@@ -286,48 +291,32 @@ def compact_header(s: dict[str, Any]) -> Group:
     meta.append(f" {agent_label(s)} {short_id(s['id'])} ", style="dim")
     if s.get("context_tokens") is not None:
         meta.append_text(ctx_text(s, short=True)).append(" ")
-    meta.append(project_display(s), style="bold cyan")
+    meta.append(str(s.get("project") or short_cwd(s["cwd"])), style="cyan")
     return Group(title, meta, *session_notes(s))
 
 
-def session_header(s: dict[str, Any], compact: bool = False) -> Panel | Group:
+def session_header(s: dict[str, Any], compact: bool = False) -> Group:
+    """Two lines, then anything worth a note: title with its status; who, where and how full."""
     if compact:
         return compact_header(s)
-    meta = Text()
-    meta.append_text(status_text(s["status"])).append("  ")
-    meta.append(f"{agent_name(s)} · ", style="dim")
-    if s["tmux_pane"]:
-        meta.append("in agentctl", style="dim")
-    elif s["controllable"]:
-        meta.append("via codex app-server", style="dim")
-    else:
-        meta.append("outside agentctl", style="dim")
-    cwd = s["cwd"].replace(str(HOME), "~", 1)
-    path = Text(cwd, style="dim", no_wrap=True, overflow="ellipsis")
-    usage = Text()
+    title = Text(no_wrap=True, overflow="ellipsis")
+    title.append_text(status_text(s["status"])).append("  ")
+    title.append(s["title"] or short_id(s["id"]), style="bold")
+    where = " · via codex app-server" if s["controllable"] and not s["tmux_pane"] else ""
+    meta = Text(f"{agent_name(s)}{where} · ", style="dim", no_wrap=True, overflow="ellipsis")
     if s.get("context_tokens") is not None:
-        usage.append("context ", style="dim").append_text(ctx_text(s))
+        meta.append("context ")
+        if s.get("context_window"):
+            meta.append_text(meter(s["context_tokens"] * 100 / s["context_window"])).append(" ")
+        meta.append_text(ctx_text(s))
         if s["source"] == "claude_code":
-            usage.append(" · cache ", style="dim")
-            usage.append_text(cache_text(s) or Text("unknown", style="dim"))
+            meta.append(" · cache ").append_text(cache_text(s) or Text("unknown"))
             if cache_text(s).plain not in ("", "expired"):
-                usage.append(" left", style="dim")
-        else:
-            usage.append(" · cache expiry not exposed", style="dim")
-    return Panel(
-        Group(
-            meta,
-            *([usage] if usage.plain else []),
-            Text(f"project · {project_display(s)}", style="bold cyan"),
-            path,
-            *session_notes(s),
-        ),
-        title=Text(f" {s['title'] or short_id(s['id'])} ", style="bold"),
-        title_align="left",
-        subtitle=Text(f" {s['id']} ", style="dim"),
-        subtitle_align="right",
-        border_style="blue",
-    )
+                meta.append(" left")
+        meta.append(" · ")
+    meta.append(s["cwd"].replace(str(HOME), "~", 1), style="not dim cyan")
+    meta.append(f" · {short_id(s['id'])}")
+    return Group(title, meta, *session_notes(s))
 
 
 def render(
@@ -378,7 +367,7 @@ def render(
 
 @app.command()
 def ls(
-    source: Annotated[str | None, typer.Option(help="claude, codex or opencode")] = None,
+    source: Annotated[str | None, typer.Option(help=AGENT_CHOICES)] = None,
     status: Annotated[str | None, typer.Option(help="e.g. awaiting_approval")] = None,
     all_: Annotated[bool, typer.Option("--all", "-a", help="Include old ended sessions.")] = False,
     as_json: JsonOpt = False,
@@ -629,14 +618,14 @@ def _launched(r: dict[str, Any], state: str, as_json: bool) -> None:
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def new(
     ctx: typer.Context,
-    agent: Annotated[str, typer.Argument(help="claude, codex or opencode")],
+    agent: Annotated[str, typer.Argument(help=AGENT_CHOICES)],
     directory: Annotated[Path, typer.Argument(help="Working directory.")] = Path("."),
     name: Annotated[str | None, typer.Option("--name", help="Session name.")] = None,
     as_json: JsonOpt = False,
 ) -> None:
     """Start an agent in the background (agentctl's tmux). Args after -- go to the agent."""
     if agent not in SOURCES:
-        fail("agent must be claude, codex or opencode", as_json)
+        fail(f"agent must be {AGENT_CHOICES}", as_json)
     r = _launch(agent, str(directory), name, list(ctx.args), as_json)
     state = (
         "pending" if agent != "claude" else _await_start(r["session_id"], r["socket"], r["pane"])
@@ -681,6 +670,15 @@ def codex(ctx: typer.Context) -> None:
 def opencode(ctx: typer.Context) -> None:
     """Run opencode here, controllable by agentctl. Args go to opencode. ctrl-] d detaches."""
     _foreground("opencode", list(ctx.args))
+
+
+@app.command(
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    add_help_option=False,
+)
+def agy(ctx: typer.Context) -> None:
+    """Run Antigravity here, controllable by agentctl. Args go to agy. ctrl-] d detaches."""
+    _foreground("agy", list(ctx.args))
 
 
 # Undo what a TUI killed by a signal can leave on: kitty keyboard flags, mouse reporting,
@@ -738,7 +736,7 @@ def check_holder(s: dict[str, Any], pid: int, force: bool) -> tuple[str, str]:
             f"{short} is open in the {app} app (pid {pid}), which keeps running after its window "
             f"closes. Quit {app} (⌘Q), after any turn running there finishes, then retry."
         )
-    if comm not in ("claude", "codex") or tty in ("", "??"):
+    if comm not in ("claude", "codex", "agy") or tty in ("", "??"):
         raise AdoptError(
             f"{short} is open in pid {pid} ({comm or 'gone'}), which isn't running in a terminal "
             "(the desktop app, or Codex's shared background server). agentctl won't stop that; "
@@ -803,7 +801,7 @@ def adopt_run(plan: AdoptPlan) -> dict[str, Any]:
         deadline = time.monotonic() + 6
         while call("holder", id=s["id"])["pid"] and time.monotonic() < deadline:
             time.sleep(0.2)  # until the daemon sees it's released (Codex: its writer lock)
-    agent = {"claude_code": "claude"}.get(s["source"], s["source"])
+    agent = COMMANDS[s["source"]]
     name = (s["title"] or short_cwd(s["cwd"]))[:20]
     path = os.environ.get("PATH", "")
     params = {"agent": agent, "cwd": s["cwd"], "name": name, "extra": [], "path": path}
@@ -822,8 +820,9 @@ def adopt(
     as_json: JsonOpt = False,
 ) -> None:
     """Move a session into agentctl's tmux so it can be controlled: `claude --resume <id>`,
-    `codex resume <id>` or `opencode -s <id>`. If it's open in another terminal, that process
-    is stopped first (like Ctrl-C there; asks unless -y). Then `agentctl attach <id>`."""
+    `codex resume <id>`, `opencode -s <id>` or `agy --conversation <id>`. If it's open in
+    another terminal, that process is stopped first (like Ctrl-C there; asks unless -y).
+    Then `agentctl attach <id>`."""
     try:
         plan = adopt_plan(id, force)
         if plan.pid and not yes:
@@ -892,7 +891,7 @@ def usage_text(u: dict[str, Any], resets: bool = False) -> Text:
     """'cx 5h 15% · week 30%'. With resets, one line per agent and when each window resets:
     'cx 5h 15% (16:30) · week 30% (Wed 20:30)'."""
     t = Text()
-    for key, label in (("claude", "cc"), ("codex", "cx")):
+    for key, label in (("claude", "cc"), ("codex", "cx"), ("antigravity", "ag")):
         if not u.get(key):
             continue
         t.append(("\n" if resets else "  ") if t else "").append(f"{label} ", style="dim")
@@ -913,10 +912,13 @@ def usage(as_json: JsonOpt = False) -> None:
     if as_json:
         print(json.dumps(u, indent=2))
         return
-    for key, name in (("claude", "Claude Code"), ("codex", "Codex")):
+    for key, name, how in (
+        ("claude", "Claude Code", "a Claude session's status line redraws"),
+        ("codex", "Codex", "Codex replies"),
+        ("antigravity", "Antigravity", "an Antigravity session is open"),
+    ):
         lim = u.get(key)
         if not lim:
-            how = "a Claude session's status line redraws" if key == "claude" else "Codex replies"
             out.print(Text(f"{name}: nothing reported yet (it updates when {how})", style="dim"))
             continue
         plan = f" ({lim['plan']})" if lim.get("plan") else ""
@@ -983,16 +985,16 @@ def watch(
     theme: Annotated[
         str | None,
         typer.Option(
-            help="e.g. textual-light, nord; ansi-dark / ansi-light use your terminal's own "
-            "colors. Remembered, like a pick with T.",
+            help="agentctl (the default), textual-light, nord, ...; ansi-dark / ansi-light use "
+            "your terminal's own colors. Remembered, like a pick with T.",
         ),
     ] = None,
 ) -> None:
     """Live dashboard. Works down to ~45 columns; `n` toggles notifications, `m` raw text."""
-    from textual.theme import BUILTIN_THEMES
+    from agentctl.tui.theme import THEMES
 
-    if theme and theme not in BUILTIN_THEMES:
-        fail(f"no theme {theme!r}; one of: {', '.join(sorted(BUILTIN_THEMES))}", False)
+    if theme and theme not in THEMES:
+        fail(f"no theme {theme!r}; one of: {', '.join(sorted(THEMES))}", False)
     rpc("ping", False)  # starts the daemon if needed
     from agentctl.tui import Watch
 
@@ -1079,7 +1081,7 @@ def setup(
     found = [n for n in su.AGENTS if su.agent_exe(n)]
     out.print(Text("ok: tmux, agents: " + (", ".join(found) or "none found"), style="green"))
     if not found:
-        fail("install claude, codex or opencode first", False)
+        fail(f"install {AGENT_CHOICES} first", False)
 
     step(2, "Claude Code hooks")
     if "claude" not in found:

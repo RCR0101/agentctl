@@ -3,7 +3,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-Source = Literal["claude_code", "codex", "opencode"]
+Source = Literal["claude_code", "codex", "opencode", "antigravity"]
+# source -> the command that starts it: what `agentctl new`, aliases and MCP callers type
+COMMANDS: dict[Source, str] = {
+    "claude_code": "claude",
+    "codex": "codex",
+    "opencode": "opencode",
+    "antigravity": "agy",
+}
+SOURCES: dict[str, Source] = {command: source for source, command in COMMANDS.items()}
+AGENT_CHOICES = "claude, codex, opencode or agy"
 Origin = Literal["cli", "desktop", "sdk", "unknown"]
 Status = Literal["working", "awaiting_approval", "awaiting_input", "idle", "ended"]
 EventKind = Literal[
@@ -52,6 +61,13 @@ class SessionEvent(BaseModel):
     kind: EventKind
     ts: datetime
     payload: dict[str, Any]
+
+
+def agent_title(title: str) -> str:
+    """Name for a chat an agent started. Handed on again, the prefix used to pile up."""
+    while title.startswith("Agent: "):
+        title = title.removeprefix("Agent: ")
+    return f"Agent: {title}"
 
 
 def short_id(sid: str) -> str:
