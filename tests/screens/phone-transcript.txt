@@ -1,0 +1,34 @@
+ ! 1   ? 1   ● 1   1 unread              Live
+ Refactor the parser
+ APPROVE cc 0000aaaa api
+──────────────────────────────────────────────
+
+
+
+
+ ▌ HH:MM › Please split the lexer out
+
+ ▸ HH:MM 2 tools · last Edit parser.py · 1 fa
+
+ ◆ HH:MM
+ Plan
+
+ I kept the API.
+
+ • one
+ • two
+
+   x = 1
+
+ Done.
+
+▌ ! Bash: rm -rf build
+▌
+▌  1. Yes
+▌
+▌
+▌  2. No
+▌
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  ‹ back      reply       files       more
+▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁

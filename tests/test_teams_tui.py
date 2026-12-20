@@ -10,6 +10,7 @@ from agentctl.daemon.history import CommandHistory
 from agentctl.daemon.registry import Registry
 from agentctl.daemon.teams import Teams
 from agentctl.models import Session
+from agentctl.team_models import Assignment
 from agentctl.tui.teams import TeamDetail, TeamForm, TeamsScreen
 
 
@@ -62,7 +63,7 @@ def test_create_connect_edit_graph_and_reply(tmp_path: Path) -> None:
             await pilot.pause()
             graph = screen.query_one("#team-graph", Tree)
             worker = graph.root.children[0].children[0]
-            assert "PROPOSE" in str(worker.label)
+            assert "Implementation  propose" in str(worker.label)
             graph.focus()
             graph.select_node(graph.root)
             await pilot.press("down", "down")
@@ -83,8 +84,10 @@ def test_create_connect_edit_graph_and_reply(tmp_path: Path) -> None:
             await pilot.press("escape")
             await pilot.pause()
             await screen.action_reload()
+            await pilot.pause()
             assert screen.worker()["role"] == "Implementation"
             assert screen.worker()["model"] == "gpt-terra"
+            assert graph.cursor_node.data == screen.selection  # highlighted = acted on
             await pilot.click("#reply")
             await pilot.pause()
             assert app.prompt_target == "bbbb2222"
@@ -163,5 +166,36 @@ def test_assignment_approval_and_full_result_acceptance(tmp_path: Path) -> None:
             await pilot.pause()
             assert assignment.status == "accepted"
             assert not any(method == "send" for method, _ in fake.calls)
+
+    asyncio.run(run())
+
+
+def test_graph_stays_open_and_shows_dependencies(tmp_path: Path) -> None:
+    """Selecting the root, as every redraw does, used to fold the whole graph away."""
+    fake = TeamFake(tmp_path)
+    team = fake.teams.create({"name": "Release", "goal": "Ship", "coordinator": "aaaa1111"})
+    work = {"team_id": team.id, "run_id": "r", "member_id": "m", "session_id": "bbbb2222"}
+    first = Assignment.model_validate(work | {"text": "Write the API", "status": "accepted"})
+    second = Assignment.model_validate(
+        work | {"text": "Build the UI", "status": "blocked", "after": [first.id]}
+    )
+    fake.teams.assignments = {a.id: a for a in (first, second)}
+
+    async def run() -> None:
+        app = fake.watch(start_teams=True)
+        async with app.run_test(size=(120, 50)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, TeamsScreen)
+            graph = screen.query_one("#team-graph", Tree)
+            for _ in range(2):
+                await screen.action_reload()
+                await pilot.pause()
+                assert graph.root.is_expanded
+            labels = [str(n.label) for n in graph.root.children[1].children]
+            assert labels == ["! Build the UI  blocked after 1", "✓ Write the API  accepted"]
+            await pilot.click("#wake")
+            await pilot.pause()
+            assert fake.teams.resolve(team.id).on_results == "wake"
 
     asyncio.run(run())

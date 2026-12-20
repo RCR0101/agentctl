@@ -379,9 +379,7 @@ def test_projects_digest_queue_and_divider() -> None:
             ol = app.query_one("#list", OptionList)
             await pilot.press("p")
             heads = [str(ol.get_option_at_index(i).prompt) for i in range(ol.option_count)]
-            assert heads[0].startswith(" api · w (1)") and any(
-                h.startswith(" web · w (1)") for h in heads
-            )
+            assert heads[0].startswith(" api ──") and any(h.startswith(" web ──") for h in heads)
             assert "2 new" in heads[1]  # unread badge on the card
 
             await pilot.press("u")
@@ -598,32 +596,37 @@ def test_row_shows_ls_columns() -> None:
         "context_tokens": 50_000, "context_window": 200_000, "context_window_exact": True,
         "cache_expires_at": (now + timedelta(minutes=42, seconds=30)).isoformat(),
     }  # fmt: skip
-    assert row_text(r).plain.splitlines()[0] == "t"
-    assert "25% · 42m" in row_text(r).plain
-    assert "idle" in row_text(r, status=True).plain and "idle" not in row_text(r).plain
-    r["cache_expires_at"] = (now - timedelta(minutes=1)).isoformat()
-    bare = {**r, "context_tokens": None}
-    assert row_text(r).plain.splitlines()[0] == row_text(bare).plain.splitlines()[0]
+    line = row_text(r, 50).plain
+    assert line.startswith("○ t ") and line.endswith("  cc   0s") and len(line) == 50
+    assert "ctx" not in line and "cache" not in line  # nothing to act on: left out
+    r |= {"context_tokens": 170_000, "cache_expires_at": (now + timedelta(minutes=3)).isoformat()}
+    assert "ctx 85%  cache 2m  cc   0s" in row_text(r, 60).plain
+    tight = row_text(r | {"title": "a long title here", "unread": 2}, 36, project=True).plain
+    assert len(tight) == 36 and "a long title" in tight and "2 new" in tight
+    assert "cache" not in tight  # details give way to the title, least important first
+    assert "\n" not in line  # quiet sessions take one line
+    said = {"kind": "tool", "text": "Bash pytest -q"}
+    assert "\n  ▸ Bash pytest" in row_text(r | {"status": "working", "preview": said}, 50).plain
 
 
 def test_phone_card_says_what_it_needs() -> None:
-    from agentctl.tui import card_text
+    from agentctl.tui import row_text
 
     r = row("aaaa1111", "awaiting_input", title="fix parser") | {
         "preview": {"kind": "assistant", "text": "I fixed **the** [parser](http://x) " * 9}
     }
-    lines = card_text(r, width=40).plain.splitlines()
-    assert lines[0] == "▌ fix parser" and lines[1].startswith("▌ aaaa1111 · cc · ")
-    assert lines[2] == "▌ ◆ I fixed the parser I fixed the"  # Markdown's marks dropped
-    assert len(lines) == 4 and lines[3].endswith("…") and all(len(x) <= 40 for x in lines)
-    appr = card_text(row("bbbb2222", "awaiting_approval")).plain.splitlines()
-    assert appr[2] == "▌ ! Bash: rm -rf build"  # what it wants approved, not its last words
+    lines = row_text(r, 40, said=2).plain.splitlines()
+    assert lines[0].startswith("? fix parser ")
+    assert lines[1] == "  ◆ I fixed the parser I fixed the"  # Markdown's marks dropped
+    assert len(lines) == 3 and lines[2].endswith("…") and all(len(x) <= 40 for x in lines)
+    appr = row_text(row("bbbb2222", "awaiting_approval"), 44, said=2).plain.splitlines()
+    assert appr[0].startswith("! t ") and appr[1] == "  Bash: rm -rf build"  # not its last words
 
 
 def test_questions_are_answered_in_a_form() -> None:
     from textual.widgets import Checkbox, Input, RadioButton
 
-    from agentctl.tui import Questions, card_text
+    from agentctl.tui import Questions, row_text
 
     qs = [
         {"question": "Colour?", "header": "C", "options": [{"label": "red"}, {"label": "blue"}]},
@@ -633,7 +636,7 @@ def test_questions_are_answered_in_a_form() -> None:
     asking = row("aaaa1111", "awaiting_approval") | {
         "pending_approval": {"tool": "AskUserQuestion", "options": {}, "questions": qs}
     }
-    assert "? Colour? (+1 more)" in card_text(asking).plain
+    assert "Colour? (+1 more)" in row_text(asking, 44).plain
 
     class Asking(Fake):
         async def rpc(self, method: str, **params: Any) -> Any:
@@ -1289,7 +1292,7 @@ def test_desktop_click_selects_a_preview_and_enter_opens_the_terminal() -> None:
         app = fake.watch()
         async with app.run_test(size=(120, 35)) as pilot:
             await pilot.pause()
-            await pilot.click("#list", offset=(2, 5))  # the working session's title
+            await pilot.click("#list", offset=(2, 4))  # the working session's title
             await pilot.pause()
             assert app.selected == "aaaa1111"
             assert not any(method == "jump" for method, _ in fake.calls)
@@ -1398,5 +1401,167 @@ def test_ended_only_empty_state_explains_recent_boundary_in_both_groups() -> Non
                 app.action_toggle_ended()
                 assert not empty.has_class("show")
                 assert app.query_one("#list", OptionList).get_option("recent-ended")
+
+    asyncio.run(run())
+
+
+def long_session(sid: str, n: int = 200) -> list[dict[str, Any]]:
+    """User and assistant messages, five tool calls between each."""
+    out = []
+    for i in range(n):
+        kind, p = "tool_call", {"id": f"c{i}", "name": "bash", "summary": f"step {i}"}
+        if i % 6 == 0:
+            role = "user" if i % 12 else "assistant"
+            kind, p = "message", {"role": role, "text": f"message {i} of {sid}"}
+        out.append({"session_id": sid, "kind": kind, "ts": NOW, "payload": p})
+    return out
+
+
+async def settled(pilot: Any, ready: Any) -> None:
+    async with asyncio.timeout(10):
+        while not ready():
+            await pilot.pause(0.01)
+    await pilot.pause()
+
+
+def test_long_transcript_loads_older_messages_in_place_and_stays_bounded() -> None:
+    from agentctl.tui import Transcript
+
+    live: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+    class Daemon(Fake):
+        async def follow(self, sid: str) -> AsyncIterator[dict[str, Any]]:
+            yield {"session": ROWS[1], "events": long_session(sid, 400)}
+            while True:
+                yield await live.get()
+
+    async def run() -> None:
+        app = Daemon().watch()
+        async with app.run_test(size=(120, 24)) as pilot:
+            log = app.query_one("#log", Transcript)
+            await settled(pilot, lambda: log.start and log.max_scroll_y and not log.loading)
+            assert 0 < log.start < 400 and log.is_vertical_scroll_end
+            log.focus()
+            while log.start:
+                before, top = log.start, log.children[0]
+                await pilot.press("home")
+                await settled(pilot, lambda b=before: log.start < b and not log.loading)
+                # what was at the top still is, with the older messages now above it
+                assert log.scroll_y > 0 and abs(top.region.y - log.region.y) <= 3
+            assert any("message 0 of" in str(w.render()) for w in log.query(Static)) or any(
+                "message 0 of" in m.source
+                for m in log.query("Markdown")  # type: ignore[attr-defined]
+            )
+            await pilot.press("end")
+            await settled(pilot, lambda: log.is_vertical_scroll_end)
+            for ev in long_session("live", 600):
+                live.put_nowait(ev)
+            await settled(pilot, lambda: len(log.evs) == 1000)
+            await settled(pilot, lambda: len(log.children) <= log.MAX_WIDGETS + 5)
+            assert log.start > 400 and log.is_vertical_scroll_end
+
+    asyncio.run(run())
+
+
+def test_moving_through_the_list_loads_only_where_it_stops() -> None:
+    rows = [row(f"{i:04d}aaaa", "idle", title=f"task {i}") for i in range(12)]
+    opened: list[str] = []
+
+    class Daemon(Fake):
+        async def rpc(self, method: str, **params: Any) -> Any:
+            return rows if method == "ls" else await super().rpc(method, **params)
+
+        async def follow(self, sid: str) -> AsyncIterator[dict[str, Any]]:
+            opened.append(sid)
+            yield {"session": next(r for r in rows if r["id"] == sid), "events": []}
+            await asyncio.Event().wait()
+
+    async def run() -> None:
+        app = Daemon().watch()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settled(pilot, lambda: opened)
+            for r in rows[1:]:
+                app.select(r["id"])
+                assert app.header_shown and r["title"] in app.header_shown[0].plain  # at once
+                await asyncio.sleep(0)
+            await settled(pilot, lambda: opened[-1] == rows[-1]["id"])
+            assert len(opened) <= 3
+
+    asyncio.run(run())
+
+
+def test_selected_row_is_readable_in_ansi_themes() -> None:
+    async def run() -> None:
+        app = Fake().watch(theme="ansi-dark")
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            ol = app.query_one("#list", OptionList)
+            strip = next(s for y in range(10) if "deploy" in (s := ol.render_line(y)).text)
+            title = next(seg.style for seg in strip if "deploy" in seg.text)
+            assert title and title.color and title.bgcolor
+            assert (title.color.name, title.bgcolor.name) == ("black", "white")
+        app = Fake().watch(theme="ansi-dark")
+        app.by_project = True
+        async with app.run_test(size=(45, 30)) as pilot:  # not the rule under a phone's card
+            await pilot.pause()
+            ol = app.query_one("#list", OptionList)
+            rules = [s for y in range(12) if (s := ol.render_line(y)).text.startswith("──")]
+            assert rules and all(
+                not seg.style or not seg.style.bgcolor or seg.style.bgcolor.name != "white"
+                for s in rules
+                for seg in s
+            )
+
+    asyncio.run(run())
+
+
+def test_a_load_cancelled_at_any_point_does_not_break_the_next_one() -> None:
+    from agentctl.tui import Transcript
+
+    async def run() -> None:
+        app = Fake().watch()
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            app.workers.cancel_group(app, "follow")  # this test drives the transcript itself
+            log = app.query_one("#log", Transcript)
+            for steps in range(1, 40):
+                await app.run_worker(log.show(long_session("old"), True)).wait()
+                passed_by = app.run_worker(log.show(long_session("skipped"), True))
+                for _ in range(steps):
+                    await asyncio.sleep(0)
+                passed_by.cancel()
+                async with asyncio.timeout(5):
+                    await app.run_worker(log.show(long_session("next"), True)).wait()
+                assert log.evs[0]["session_id"] == "next" and len(log.children) == len(log.at)
+
+    asyncio.run(run())
+
+
+def test_quitting_during_a_refresh_is_quiet() -> None:
+    async def run() -> None:
+        for fails in (False, True):
+            asked, answer = asyncio.Event(), asyncio.Event()
+
+            class Slow(Fake):
+                slow = False
+
+                async def rpc(self, method: str, **params: Any) -> Any:
+                    if method == "ls" and self.slow:
+                        asked.set()  # noqa: B023
+                        await answer.wait()  # noqa: B023
+                        if fails:  # noqa: B023
+                            raise OSError("daemon unavailable")
+                    return await super().rpc(method, **params)
+
+            fake = Slow()
+            app = fake.watch()
+            async with app.run_test(size=(120, 30)) as pilot:
+                await pilot.pause()
+                fake.slow = True
+                refresh = asyncio.create_task(app.poll())
+                await asyncio.wait_for(asked.wait(), 5)
+                app.exit()
+            answer.set()  # the daemon answers once the screen is gone
+            await asyncio.wait_for(refresh, 5)
 
     asyncio.run(run())

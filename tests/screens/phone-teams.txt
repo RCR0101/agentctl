@@ -1,0 +1,33 @@
+ ◆ Teams   ○ not started
+                                  Connect
+    New team      Edit team        worker
+
+
+
+  New session     MCP setup      Start run
+
+
+     Brief         Wake on
+  coordinator    results: off       Back
+
+──────────────────────────────────────────────
+▼ Release
+├── ▼ ● refactor parser  coordinator
+│   └── ! Builder  propose
+└── ▼ Assignments  2
+    ├── ! Build the UI  blocked after 1
+    └── ✓ Write the API  accepted
+
+
+ Release  not started
+
+ MCP         setup required
+ Workers     at most propose
+ Revision    2
+
+ Goal
+ Ship it
+
+ Activity                                   ▄
+ connections_changed: Saved revision 2
+ created: Team saved; no messages sent
