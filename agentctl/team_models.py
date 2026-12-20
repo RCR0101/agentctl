@@ -32,6 +32,9 @@ class Team(BaseModel):
     permission_ceiling: Permission = "delegate"
     workers: list[Member] = Field(default_factory=list)
     revision: int = 1
+    # "wake": message the coordinator when assignments finish. Only a human can turn it on.
+    on_results: Literal["manual", "wake"] = "manual"
+    max_wakes: int = Field(default=10, ge=1, le=100)  # per start or resume; then it pauses
 
 
 class TeamProposal(BaseModel):
@@ -51,6 +54,8 @@ class Run(BaseModel):
     snapshot: Team
     created: float = Field(default_factory=time.time)
     reason: str = ""
+    wakes: int = 0
+    told: list[str] = Field(default_factory=list)  # assignments the coordinator was woken for
 
 
 class Assignment(BaseModel):
@@ -80,6 +85,8 @@ class Assignment(BaseModel):
     ] = "proposed"
     created: float = Field(default_factory=time.time)
     sent_at: float | None = None
+    after: list[str] = Field(default_factory=list, max_length=20)  # held until these finish
+    require_accepted: bool = False  # ...and until a human has accepted their results
     reply: str = ""
     detail: str = ""
     request_id: str | None = None

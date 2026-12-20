@@ -119,10 +119,22 @@ def brief(team: str) -> None:
 
 @app.command()
 def assign(
-    team: str, member: str, text: str, request_id: str | None = None, model: str | None = None
+    team: str,
+    member: str,
+    text: str,
+    request_id: str | None = None,
+    model: str | None = None,
+    after: Annotated[
+        list[str] | None, typer.Option(help="Hold until this assignment finishes (repeatable).")
+    ] = None,
+    require_accepted: Annotated[
+        bool, typer.Option(help="With --after: hold until you accept those results.")
+    ] = False,
 ) -> None:
     """Explicit human assignment, queued until the worker is free."""
-    params = {"model": model} if model is not None else {}
+    params: dict[str, Any] = {"after": after or [], "require_accepted": require_accepted}
+    if model is not None:
+        params["model"] = model
     show(
         request(
             "team_assign", team_id=team, member=member, text=text, request_id=request_id, **params
@@ -132,8 +144,20 @@ def assign(
 
 @app.command()
 def review(team: str, assignment: str, action: str) -> None:
-    """approve, accept, cancel, or resolve_unknown after inspecting delivery."""
+    """approve, accept, cancel, unblock, or resolve_unknown after inspecting delivery."""
     show(request("team_assignment_review", team_id=team, assignment=assignment, action=action))
+
+
+@app.command()
+def policy(
+    team: str,
+    on_results: Annotated[
+        str, typer.Option(help="manual, or wake: message the coordinator when work finishes")
+    ],
+    max_wakes: Annotated[int, typer.Option(help="Pause the run after this many wakes.")] = 10,
+) -> None:
+    """Choose what happens when assignments finish. Each wake is a normal turn and uses tokens."""
+    show(request("team_policy", team_id=team, on_results=on_results, max_wakes=max_wakes))
 
 
 @app.command()
